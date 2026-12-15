@@ -8,14 +8,20 @@
 
 Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览的方式被重新观看。保留作品原比例、拍摄时间、地点和影像参数，通过自然手势浏览、筛选与整理照片。
 
-## 当前版本 · 2026-11-20
+## 当前版本 · 2026-12-15
 
 | 平台 | 版本 / 构建号 |
 |---|---|
-| Android | **0.7.1 / 91** |
+| Android | **0.7.2 / 92** |
 | iOS | **0.5.10 / 60** |
 
-三个首页模式共用 32 句影像名言。单击名言，文字下沉并回弹后，会随机切换到不同的一句。[下载 32 句版 Android APK](https://drive.google.com/file/d/1t2jHWr5FWHVBIBKuGYCsLvpvrcd9cCsy/view?usp=drivesdk)
+## Android 0.7.2 · 原生 16:9 屏幕适配
+
+仅原生屏幕长宽比严格为 16:9 的 Android 设备在竖屏全屏时启用，覆盖各品牌和型号。其他屏幕、横屏和多窗口保留原布局。
+
+120 胶片首页图集间距调整为 20dp。明信片底部牛皮纸加高到 56dp，完整展示两行英文，侧边 PUNCTUMS 底纹随米色卡面排布。普通大图页按照片方向安排信息，竖图双列、横图单列，近方图保留原排版。照片长边比短边多 2% 以内均按方图处理。屏幕比例不使用这个容差。见[适配范围与验收记录](SESSION_HANDOFF_2026-12-15.md)。
+
+三个首页模式共用 32 句影像名言。单击名言，文字下沉并回弹后，会随机切换到不同的一句。[历史下载 · Android 0.7.1/91](https://drive.google.com/file/d/1t2jHWr5FWHVBIBKuGYCsLvpvrcd9cCsy/view?usp=drivesdk)
 
 ## 原图高清与快速切图
 
@@ -32,7 +38,7 @@ Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览
 
 图集最新四张照片拼成通栏 120 胶片，下方使用原始纸纹片签。英文使用内置 Averia Serif Libre，中文使用思源宋体；标题黑色，时间和数量灰色。数量文案统一为 `Stories Behind xx Photographs`，明信片和票根使用各自英文标题字体。
 
-首页以诺贝尔机型固定校准：三种模式首卡上沿一致，首屏完整呈现三卷及纸栏，第三条纸栏底部贴齐屏幕；不按屏幕高度自动均分。整卷点击保留下沉反馈。旧胶片首页及回退开关保留，凹印和替换字体试验保持停用。
+其他比例的胶片首页继续以诺贝尔机型固定校准：三种模式首卡上沿一致，首屏完整呈现三卷及纸栏，第三条纸栏底部贴齐屏幕；不按屏幕高度自动均分。整卷点击保留下沉反馈。旧胶片首页及回退开关保留，凹印和替换字体试验保持停用。
 
 首页进入图集前核对完整列表缓存，避免旧封面闪回；新照片高清缩略图成功后再替换当前画面，避免露出空底。封面请求有修订缓存键、限定解码尺寸和异步过期结果保护。
 
@@ -55,9 +61,9 @@ Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览
 
 11 月 8 日的模拟器验证涵盖三个模式的 10 次换句、取消按压和关闭系统动画。[名言彩蛋验证](docs/ANDROID_HOME_QUOTE_VALIDATION_2026-11-08.md)
 
-11 月 5 日原图高清与快速切图已在诺贝尔手机验证并获用户验收，临时媒体清理已完成；对应安装与测量仅适用于当日包。该次升号包及 GitHub 标签/Release 记录保留在[历史发布核验](docs/RELEASE_VALIDATION_2026-11-05.md)，与本轮同为 0.7.1/91 的新包通过日期和 SHA256 区分。
+11 月 5 日原图高清与快速切图已在诺贝尔手机验证并获用户验收，临时媒体清理已完成；对应安装与测量仅适用于当日包。该次升号包及 GitHub 标签/Release 记录保留在[历史发布核验](docs/RELEASE_VALIDATION_2026-11-05.md)，与 11 月 16 日同为 0.7.1/91 的安装包通过日期和 SHA256 区分。
 
-GitHub 保存源码、资源、测试、版本配置与文档。Android 安装包通过上方的 Google Drive 链接交付。签名资料、本机配置、用户照片和原始设备记录在本机保管。
+GitHub 保存源码、资源、测试、版本配置与文档。本次 0.7.2 同步源码和文档，Google Drive 链接仍指向上一版。签名资料、本机配置、用户照片和原始设备记录在本机保管。
 
 ## 本地开发
 
@@ -75,7 +81,7 @@ iOS 工程位于 `iOS/Punctum`，最低 iOS 17，Bundle Identifier 为 `com.ches
 ## 文档入口
 
 - [更新索引](CHANGELOG.md) · [Android 日志](changelog/android.md) · [iOS 日志](changelog/ios.md)
-- [最新交接](SESSION_HANDOFF_2026-11-16.md) · [总交接与历史](PUNCTUM_HANDOFF.md) · [11 月 5 日发布核验](docs/RELEASE_VALIDATION_2026-11-05.md)
+- [最新交接](SESSION_HANDOFF_2026-12-15.md) · [总交接与历史](PUNCTUM_HANDOFF.md) · [11 月 5 日发布核验](docs/RELEASE_VALIDATION_2026-11-05.md)
 - [原图与快切验证](docs/ANDROID_ORIGINAL_DETAIL_VALIDATION_2026-11-05.md) · [投影缩放](docs/ANDROID_FILM_PROJECTION_ZOOM_VALIDATION_2026-11-04.md) · [性能与颜色](docs/ANDROID_FILM_PROJECTION_PERF_VALIDATION_2026-11-03.md)
 - [设计与交互](design-qa.md) · [日志维护规则](changelog/README.md) · [产品需求](PRD/PRD-Punctum观止.md)
 

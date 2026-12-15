@@ -97,10 +97,7 @@ internal fun FilmStripHomeList(overviews: List<GalleryOverview>, state: LazyGrid
     val digits = remember { BitmapFactory.decodeResource(context.resources, R.drawable.film120_digits) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val s = maxWidth.value / 672f
-        // Fixed Nobel PJW110 calibration (1080x2412, density 3): 165px then 166px.
-        // No screen-height adaptation; the slightly thicker labels finish at the bottom edge.
-        val firstAlbumGap = 55.dp
-        val nextAlbumGap = (166f / 3f).dp
+        val compactHome = useNative16x9Layout()
         LazyVerticalGrid(columns = GridCells.Fixed(1), state = state, modifier = Modifier.fillMaxSize()) {
             itemsIndexed(overviews, key = { _, ov -> ov.gallery.uri.toString() }) { index, ov ->
                 Column {
@@ -184,7 +181,7 @@ internal fun FilmStripHomeList(overviews: List<GalleryOverview>, state: LazyGrid
                             }
                         }
                     }
-                    Spacer(Modifier.height(if (index == 0) firstAlbumGap else nextAlbumGap))
+                    Spacer(Modifier.height(filmAlbumGap(compactHome, index)))
                 }
             }
             item(key = "navbar") { Spacer(Modifier.navigationBarsPadding().height(8.dp)) }

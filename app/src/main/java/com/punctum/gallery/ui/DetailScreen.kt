@@ -796,8 +796,17 @@ private fun ImmersivePhoto(
         motionPlaybackMode = mode
         notifyLivePlayback(mode != MotionPlaybackMode.NONE)
     }
-    val aspect = photo.aspectRatio.coerceAtLeast(0.1f)
-    val imageHeight = screenWidth / aspect
+    val captionLayout = detailCaptionLayout(
+        useNative16x9Layout(), photo.width, photo.height,
+    )
+    val compact = captionLayout == DetailCaptionLayout.PORTRAIT
+    val aspect = if (compact) photo.aspectRatio else photo.aspectRatio.coerceAtLeast(0.1f)
+    // Reserve the same caption space as a 3:4 print for taller portraits.
+    val pageWidth = if (compact) with(density) { hostView.width.toDp() } else screenWidth
+    val insetWidth = if (compact && aspect < 0.75f) pageWidth * (aspect / 0.75f) else null
+    val insetWidthPx = with(density) { insetWidth?.toPx() }
+    val frameWidth = if (insetWidth == null) Modifier.fillMaxWidth() else Modifier.width(insetWidth)
+    val imageHeight = (insetWidth ?: pageWidth) / aspect
     val imageTop = if (aspect < 1f) {
         0.dp
     } else {
@@ -846,8 +855,9 @@ private fun ImmersivePhoto(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(photo.uri, pinchEnabled, imageTopPx, imageBottomPx) {
+            .pointerInput(photo.uri, pinchEnabled, imageTopPx, imageBottomPx, insetWidthPx) {
                 if (!pinchEnabled) return@pointerInput
+                val imageWidthPx = insetWidthPx ?: size.width.toFloat()
                 try {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -857,8 +867,8 @@ private fun ImmersivePhoto(
                         val initialCenter = Offset(size.width / 2f, initialTop + initialHeight / 2f)
                         var claimed = initialPose.isZoomed &&
                             down.position.x in
-                                (initialCenter.x + initialPose.offsetX - size.width * initialPose.scale / 2f)..
-                                (initialCenter.x + initialPose.offsetX + size.width * initialPose.scale / 2f) &&
+                                (initialCenter.x + initialPose.offsetX - imageWidthPx * initialPose.scale / 2f)..
+                                (initialCenter.x + initialPose.offsetX + imageWidthPx * initialPose.scale / 2f) &&
                             down.position.y in
                                 (initialCenter.y + initialPose.offsetY - initialHeight * initialPose.scale / 2f)..
                                 (initialCenter.y + initialPose.offsetY + initialHeight * initialPose.scale / 2f)
@@ -880,8 +890,8 @@ private fun ImmersivePhoto(
                             val center = Offset(size.width / 2f, top + imageHeightPx / 2f)
                             if (!claimed && pressed.isNotEmpty()) {
                                 val pose = photoZoom
-                                val left = center.x + pose.offsetX - size.width * pose.scale / 2f
-                                val right = center.x + pose.offsetX + size.width * pose.scale / 2f
+                                val left = center.x + pose.offsetX - imageWidthPx * pose.scale / 2f
+                                val right = center.x + pose.offsetX + imageWidthPx * pose.scale / 2f
                                 val upper = center.y + pose.offsetY - imageHeightPx * pose.scale / 2f
                                 val lower = center.y + pose.offsetY + imageHeightPx * pose.scale / 2f
                                 if ((pressed.size >= 2 || pose.isZoomed) &&
@@ -907,7 +917,7 @@ private fun ImmersivePhoto(
                                         factor = if (pressed.size >= 2) event.calculateZoom() else 1f,
                                         focalX = focal.x, focalY = focal.y,
                                         panX = pan.x, panY = pan.y,
-                                        width = size.width.toFloat(), height = imageHeightPx,
+                                        width = imageWidthPx, height = imageHeightPx,
                                     )
                                 }
                                 if (hadMultiplePointers || event.changes.any {
@@ -953,7 +963,9 @@ private fun ImmersivePhoto(
                 photo.isMotionPhoto,
                 imageTopPx,
                 imageBottomPx,
+                insetWidthPx,
             ) {
+                val inset = if (insetWidthPx == null) 0f else (size.width - insetWidthPx) / 2f
                 coroutineScope {
                     var gestureGeneration = 0
                     awaitEachGesture {
@@ -962,13 +974,13 @@ private fun ImmersivePhoto(
                         val scrollOffset = scrollState.value.toFloat()
                         val displayedImageBottom = imageBottomPx - scrollOffset
                         val startedInImage =
-                            down.position.x in 0f..size.width.toFloat() &&
+                            down.position.x in inset..(size.width - inset) &&
                                 down.position.y in
                                 (imageTopPx - scrollOffset)..(imageBottomPx - scrollOffset)
                         val startedOnLiveBadge =
                             photo.isMotionPhoto &&
                                 startedInImage &&
-                                down.position.x >= size.width - badgeHotWidthPx &&
+                                down.position.x >= size.width - inset - badgeHotWidthPx &&
                                 down.position.y >= displayedImageBottom - badgeHotHeightPx
                         val ignoreGesture =
                             pinchActive || motionPlaybackMode == MotionPlaybackMode.PLAY_ONCE
@@ -1055,8 +1067,8 @@ private fun ImmersivePhoto(
         motionVideoFile?.let { videoFile ->
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .then(frameWidth)
                     .aspectRatio(aspect)
                     .offset {
                         IntOffset(0, (imageTopPx - scrollState.value).roundToInt())
@@ -1087,6 +1099,8 @@ private fun ImmersivePhoto(
         ) {
             DetailPhotoFrame(
                 photo = photo,
+                aspect = aspect,
+                portraitWidth = frameWidth.align(Alignment.CenterHorizontally),
                 screenHeight = screenHeight,
                 animateImage = animateImage,
                 onImageVisible = onImageVisible,
@@ -1102,65 +1116,82 @@ private fun ImmersivePhoto(
                 },
             )
 
-            Spacer(Modifier.height(34.dp))
-
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 30.dp)
-                .graphicsLayer {
-                    val flight = navigationFlight
-                    alpha = if (flight?.detailAnchor != null && flight.photoID == photo.uri.toString()) {
-                        1f - flight.progress.value
-                    } else 1f
-                }) {
-                Text(
-                    "No.$displayNumber",
-                    style = DetailTitleStyle,
-                    color = Bone,
-                )
-                Spacer(Modifier.height(18.dp))
-
+            Column(modifier = Modifier.fillMaxWidth().graphicsLayer {
+                val flight = navigationFlight
+                alpha = if (flight?.detailAnchor != null && flight.photoID == photo.uri.toString()) {
+                    1f - flight.progress.value
+                } else 1f
+            }) {
                 val location = placeName ?: photo.coordinateText
-                if (!location.isNullOrBlank()) {
-                    Text(location, style = DetailTextStyle, color = Bone)
+                if (compact) {
+                    CompactPortraitCaption(
+                        photo = photo,
+                        number = displayNumber,
+                        location = location,
+                        modifier = Modifier.fillMaxWidth().height(screenHeight - imageHeight),
+                    )
+                } else {
+                    SingleColumnCaption(
+                        photo = photo,
+                        number = displayNumber,
+                        location = location,
+                        layout = captionLayout,
+                        availableHeight = screenHeight - imageTop - imageHeight,
+                    )
                 }
-                photo.dateTaken?.let {
-                    Text(it, style = DetailTextStyle, color = Bone)
-                }
-
-                Spacer(Modifier.height(19.dp))
-
-                DetailLine("Camera", photo.device)
-                DetailLine("Exposure Time", photo.shutter)
-                DetailLine("Focal Length", photo.focalLength)
-                DetailLine("Aperture", displayAperture(photo.aperture))
-                DetailLine("ISO", photo.iso)
-                DetailLine("Resolution", photo.resolutionText)
-                DetailLine("File Size", photo.fileSizeText)
-
-                Spacer(Modifier.navigationBarsPadding().height(86.dp))
             }
         }
     }
 }
 
-private fun displayAperture(raw: String?): String? =
-    raw?.trim()
-        ?.replace(Regex("^f/", RegexOption.IGNORE_CASE), "F")
-        ?.replace(Regex("^f", RegexOption.IGNORE_CASE), "F")
-        ?.ifBlank { null }
-
 @Composable
-private fun DetailLine(label: String, value: String?) {
-    if (value.isNullOrBlank()) return
-    Text(
-        "$label: $value",
-        style = DetailTextStyle,
-        color = Bone,
-    )
+private fun SingleColumnCaption(
+    photo: Photo,
+    number: Int,
+    location: String?,
+    layout: DetailCaptionLayout,
+    availableHeight: Dp,
+) {
+    val landscape = layout == DetailCaptionLayout.LANDSCAPE
+    val fields = photo.detailFields(legacy = layout == DetailCaptionLayout.ORIGINAL)
+    val camera = photo.device?.takeIf { it.isNotBlank() }
+    val address = location?.takeIf { it.isNotBlank() }
+    val date = photo.dateTaken?.takeIf { it.isNotBlank() }
+    val dateGap = if (landscape && address != null && date != null) 2.dp else 0.dp
+    // A nearly square landscape leaves as little as 204 dp. Use any missing rows
+    // first, then reduce the two larger gaps and at most 1 sp of line spacing.
+    val compression = if (landscape) {
+        val rows = fields.size + listOfNotNull(address, date, camera).size
+        // Gaps, title line, body lines and 11 dp of bottom clearance.
+        val preferred = 32.dp + 6.dp + dateGap + 15.dp + 23.5.dp + 16.5.dp * rows + 11.dp
+        ((preferred - availableHeight) / 34.dp).coerceIn(0f, 1f)
+    } else 0f
+    val title = if (landscape) LandscapeTitleStyle else DetailTitleStyle
+    val body = if (landscape) {
+        DetailTextStyle.copy(fontSize = 12.75.sp, lineHeight = (16.5f - compression).sp, letterSpacing = 0.12.sp)
+    } else DetailTextStyle
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 30.dp)) {
+        Spacer(Modifier.height(if (landscape) 32.dp - 18.dp * compression else 34.dp))
+        Text("No.$number", style = title, color = Bone)
+        Spacer(Modifier.height(if (landscape) 6.dp else 18.dp))
+        if (address != null) {
+            Text(address, style = if (landscape) body.copy(letterSpacing = 0.35.sp) else body, color = Bone)
+        }
+        if (dateGap > 0.dp) Spacer(Modifier.height(dateGap))
+        if (date != null) Text(date, style = body, color = Bone)
+        Spacer(Modifier.height(if (landscape) 15.dp - 8.dp * compression else 19.dp))
+        if (camera != null) Text("Camera: $camera", style = body, color = Bone)
+        fields.forEach { (key, value) -> Text("$key: $value", style = body, color = Bone) }
+        Spacer(Modifier.navigationBarsPadding().height(86.dp))
+    }
 }
 
 @Composable
 private fun DetailPhotoFrame(
     photo: Photo,
+    aspect: Float,
+    portraitWidth: Modifier,
     screenHeight: Dp,
     animateImage: Boolean,
     onImageVisible: () -> Unit,
@@ -1173,7 +1204,6 @@ private fun DetailPhotoFrame(
     tilesEnabled: Boolean = false,
     sharedMotion: Boolean = false,
 ) {
-    val aspect = photo.aspectRatio.coerceAtLeast(0.1f)
     if (aspect < 1f) {
         DetailImageContent(
             photo = photo,
@@ -1185,7 +1215,7 @@ private fun DetailPhotoFrame(
             modifier = Modifier
                 .zIndex(1f)
                 .then(if (sharedMotion) Modifier.sharedPhotoMotion(photo.uri.toString(), detail = true) else Modifier)
-                .fillMaxWidth()
+                .then(portraitWidth)
                 .aspectRatio(aspect)
                 .then(photoTransform),
         )
@@ -1697,6 +1727,8 @@ private val DetailTitleStyle = TextStyle(
     lineHeightStyle = DetailLineHeightStyle,
 )
 
+private val LandscapeTitleStyle = DetailTitleStyle.copy(fontSize = 19.5.sp, lineHeight = 23.5.sp)
+
 private val DetailTextStyle = TextStyle(
     fontFamily = DetailSerif,
     fontWeight = FontWeight.Normal,
@@ -1707,7 +1739,7 @@ private val DetailTextStyle = TextStyle(
     lineHeightStyle = DetailLineHeightStyle,
 )
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

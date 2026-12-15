@@ -422,6 +422,7 @@ private fun PostcardList(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val cardWidth = maxWidth * 0.78f
+        val compactHome = useNative16x9Layout()
         LazyRow(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -433,11 +434,12 @@ private fun PostcardList(
                 key = { _, item -> item.gallery.uri.toString() },
             ) { _, ov ->
                 Box(Modifier.homeMotionAnchor(ov.gallery.uri.toString())) {
-                PostcardInvitationCard(
-                    overview = ov,
-                    width = cardWidth,
-                    onClick = { onSelect(ov.gallery.uri.toString()) },
-                )
+                    PostcardInvitationCard(
+                        overview = ov,
+                        width = cardWidth,
+                        compactHome = compactHome,
+                        onClick = { onSelect(ov.gallery.uri.toString()) },
+                    )
                 }
             }
             item(key = "navbar") {
@@ -1275,6 +1277,7 @@ private fun LegacyReversalFilmCard(
 private fun PostcardInvitationCard(
     overview: GalleryOverview,
     width: Dp,
+    compactHome: Boolean,
     onClick: () -> Unit,
 ) {
     val paper = Color(0xFFE8DECC)
@@ -1295,25 +1298,34 @@ private fun PostcardInvitationCard(
             .background(paper)
             .border(1.dp, Color.Black.copy(alpha = 0.12f)),
     ) {
+        // Lay out the full vertical PUNCTUMS word within the cream stock, above the kraft paper.
         PostcardPunctumsWatermark(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth()
-                .height(width + 128.dp),
+            modifier = if (compactHome) {
+                Modifier.matchParentSize().padding(bottom = CompactPostcardFooterHeight)
+            } else {
+                Modifier.align(Alignment.TopStart).fillMaxWidth().height(width + 128.dp)
+            },
         )
         Column(modifier = Modifier.fillMaxSize()) {
+            val body = if (compactHome) Modifier.weight(1f) else Modifier
             Column(
-                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 28.dp),
+                modifier = body.padding(start = 22.dp, end = 22.dp, top = 28.dp),
             ) {
+                // Shorter 16:9 screens can have fewer dp. Reserve both text blocks
+                // and the footer first, then fit a centered square into the remaining space.
+                val cover = if (compactHome) {
+                    Modifier.weight(1f, fill = false).align(Alignment.CenterHorizontally)
+                } else Modifier.fillMaxWidth()
                 CoverCollage(
                     uris = overview.coverUris,
                     coverPath = overview.postcardCoverPath,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f),
+                    // The cached 900px montage already includes a 34px frame. At this
+                    // card size it contributes 36 of the 42px in the live 12dp frame.
+                    cachedPadding = if (compactHome) 1.75.dp else 12.dp,
+                    modifier = cover.aspectRatio(1f),
                 )
                 Spacer(Modifier.height(22.dp))
-                Column(modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().height(if (compactHome) 37.dp else 40.dp)) {
                     Text(
                         postcardStoryLine(overview),
                         style = MaterialTheme.typography.bodyMedium.copy(fontFamily = DetailSerif, fontSize = 12.sp, lineHeight = 16.sp),
@@ -1336,7 +1348,7 @@ private fun PostcardInvitationCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(22.dp))
+                if (!compactHome) Spacer(Modifier.height(22.dp))
                 Box(modifier = Modifier.fillMaxWidth().height(50.dp), contentAlignment = Alignment.CenterStart) {
                     GalleryTitleText(
                         text = overview.gallery.displayName,
@@ -1350,12 +1362,11 @@ private fun PostcardInvitationCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                if (!compactHome) Spacer(Modifier.height(10.dp))
             }
+            val footer = if (compactHome) Modifier.height(CompactPostcardFooterHeight) else Modifier.weight(1f)
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = footer.fillMaxWidth(),
             ) {
                 Image(
                     painter = painterResource(R.drawable.postcard_footer_paper_texture),
@@ -1381,7 +1392,7 @@ private fun PostcardInvitationCard(
                         maxLines = 1,
                         overflow = TextOverflow.Clip,
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(if (compactHome) 4.dp else 2.dp))
                     Text(
                         "TAP TO ENTER EXHIBITION",
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -1932,10 +1943,10 @@ private fun SortDialog(
 }
 
 @Composable
-private fun CoverCollage(uris: List<Uri>, coverPath: String?, modifier: Modifier = Modifier) {
+private fun CoverCollage(uris: List<Uri>, coverPath: String?, cachedPadding: Dp, modifier: Modifier = Modifier) {
     val cachedCover = remember(coverPath) { coverPath?.let { File(it) }?.takeIf { it.exists() } }
     if (cachedCover != null) {
-        Box(modifier = modifier.background(Color(0xFF15110E)).padding(12.dp)) {
+        Box(modifier = modifier.background(Color(0xFF15110E)).padding(cachedPadding)) {
             val context = LocalContext.current
             val imageModel = remember(cachedCover) {
                 ImageRequest.Builder(context)
