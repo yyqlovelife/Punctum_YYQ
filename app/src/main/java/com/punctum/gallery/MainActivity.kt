@@ -94,6 +94,7 @@ import com.punctum.gallery.model.InvitationCardStyle
 import com.punctum.gallery.ui.DetailScreen
 import com.punctum.gallery.ui.EmptyScreen
 import com.punctum.gallery.ui.GalleryScreen
+import com.punctum.gallery.ui.GalleryStatusBar
 import com.punctum.gallery.ui.FilmReviewScreen
 import com.punctum.gallery.ui.SwitcherScreen
 import com.punctum.gallery.ui.theme.Bone
@@ -463,6 +464,10 @@ private fun PunctumApp(vm: GalleryViewModel) {
                         )
                     } else {
                     val listState = rememberLazyListState()
+                    GalleryStatusBar(
+                        listState = listState,
+                        detailActive = vm.selectedIndex != null || vm.detailReturnPending,
+                    )
                     var detailEntryVisibleIDs by remember { mutableStateOf(emptySet<String>()) }
                     val listDragged by listState.interactionSource.collectIsDraggedAsState()
                     val returnRow = galleryReturnRow(
@@ -601,6 +606,7 @@ private fun PunctumApp(vm: GalleryViewModel) {
                 alpha = if (detailClosing && flight?.unifiedContent == true) 1f else detailAlpha
             }) {
             DetailScreen(
+                returningToList = vm.detailReturnPending || detailClosing,
                 photos = vm.photos,
                 startIndex = detailIndex,
                 currentAlbumKey = currentKey,

@@ -31,6 +31,7 @@ data class PhotoStill(
     val uri: Uri,
     val jpegByteCount: Long? = null,
     val preferThumbnail: Boolean = false,
+    val keepGainmap: Boolean = false,
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
 ) {
@@ -55,6 +56,7 @@ data class PhotoStill(
                 uri = photo.uri,
                 jpegByteCount = photo.stillImageByteCount,
                 preferThumbnail = false,
+                keepGainmap = true,
             )
     }
 }

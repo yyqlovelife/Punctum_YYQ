@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect as AndroidRect
 import android.graphics.RectF
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -57,7 +58,11 @@ private data class OriginalTile(
     val rect: OriginalPixelRect,
     val bitmap: Bitmap,
 ) {
-    val bytes: Long get() = bitmap.allocationByteCount.toLong()
+    val bytes = bitmap.allocationByteCount.toLong() +
+        if (Build.VERSION.SDK_INT >= 34) bitmap.gainmap?.gainmapContents?.allocationByteCount ?: 0 else 0
+    val hdrShader by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT >= 34) bitmap.gainmap?.let { PhotoHdrShader(bitmap, it) } else null
+    }
 }
 
 private class OriginalTileDrawing {
@@ -92,6 +97,18 @@ internal fun OriginalPhotoTiles(
 ) {
     val context = LocalContext.current.applicationContext
     val identity = "${photo.uri}:${photo.modifiedMillis}:${photo.fileSizeBytes}:${photo.stillImageByteCount}"
+    val hdr = LocalPhotoHdr.current
+    val sdrBase = rememberHdrBase(photo.uri.toString(), baseBitmap, hdr)
+    val hdrImage = remember(baseBitmap, hdr) {
+        hdr != null && Build.VERSION.SDK_INT >= 34 && baseBitmap?.hasGainmap() == true
+    }
+    val baseShader by remember(baseBitmap, hdrImage) {
+        lazy(LazyThreadSafetyMode.NONE) {
+            if (Build.VERSION.SDK_INT >= 34 && hdrImage && baseBitmap != null) {
+                baseBitmap.gainmap?.let { PhotoHdrShader(baseBitmap, it) }
+            } else null
+        }
+    }
     val drawing = remember(identity) { OriginalTileDrawing() }
     var coordinates by remember(identity) { mutableStateOf<LayoutCoordinates?>(null) }
     var layoutSize by remember(identity) { mutableStateOf(IntSize.Zero) }
@@ -228,7 +245,7 @@ internal fun OriginalPhotoTiles(
                                 val decoded = withContext(Dispatchers.IO) {
                                     originalDecodeSlots.withPermit {
                                         ensureActive()
-                                        opened.decode(key)
+                                        opened.decode(key, baseBitmap)
                                     }
                                 } ?: return@launch
                                 ensureActive()
@@ -275,7 +292,8 @@ internal fun OriginalPhotoTiles(
             positionVersion++
         }
     }) {
-        val tiles = drawing.tiles
+        val amount = if (hdrImage && hdr != null) hdr.amount.value else 1f
+        val tiles = if (amount < 1f && sdrBase != null) emptyList() else drawing.tiles
         // Every destination pixel is drawn once: base OR its best available tile.
         // This also preserves alpha PNG/WebP without an extra full-photo offscreen buffer.
         drawIntoCanvas { canvas ->
@@ -291,7 +309,13 @@ internal fun OriginalPhotoTiles(
                 native.save()
                 cores.forEach { native.clipOutRect(it) }
                 val fit = originalFitRect(base.width, base.height, size.width, size.height)
-                native.drawBitmap(base, null, RectF(fit.left, fit.top, fit.right, fit.bottom), paint)
+                val destination = RectF(fit.left, fit.top, fit.right, fit.bottom)
+                val shader = baseShader
+                val waitingForSdr = Build.VERSION.SDK_INT == 34 && sdrBase == null && amount < 1f
+                if (Build.VERSION.SDK_INT >= 34 && shader != null && hdr != null && !waitingForSdr) {
+                    if (sdrBase != null && amount < 1f) native.drawBitmap(sdrBase, null, destination, paint)
+                    shader.draw(native, destination, amount, hdr)
+                } else native.drawBitmap(base, null, destination, paint)
                 native.restore()
             }
             for ((index, tile) in tiles.withIndex()) {
@@ -300,7 +324,10 @@ internal fun OriginalPhotoTiles(
                 for (next in index + 1 until tiles.size) {
                     if (RectF.intersects(cores[index], cores[next])) native.clipOutRect(cores[next])
                 }
-                native.drawBitmap(tile.bitmap, null, target(tile.rect), paint)
+                val destination = target(tile.rect)
+                val shader = if (hdrImage && Build.VERSION.SDK_INT >= 34) tile.hdrShader else null
+                if (Build.VERSION.SDK_INT >= 34 && shader != null && hdr != null) shader.draw(native, destination, amount, hdr)
+                else native.drawBitmap(tile.bitmap, null, destination, paint)
                 native.restore()
             }
         }
@@ -317,7 +344,7 @@ private class OriginalTileSource(
     private val lock = Any()
     private var closed = false
 
-    fun decode(key: OriginalTileKey): OriginalTile? = synchronized(lock) {
+    fun decode(key: OriginalTileKey, base: Bitmap?): OriginalTile? = synchronized(lock) {
         if (closed) return@synchronized null
         val start = SystemClock.elapsedRealtime()
         // One sampled pixel overlap prevents filtering seams at neighboring tile edges.
@@ -330,12 +357,15 @@ private class OriginalTileSource(
         val options = BitmapFactory.Options().apply {
             inSampleSize = key.sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
-            inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+            if (Build.VERSION.SDK_INT < 34) inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
         }
         val raw = decoder.decodeRegion(AndroidRect(encoded.left, encoded.top, encoded.right, encoded.bottom), options)
             ?: return@synchronized null
         val oriented = orientOriginalBitmap(raw, orientation.exif)
         if (oriented !== raw) raw.recycle()
+        if (Build.VERSION.SDK_INT >= 34) {
+            oriented.restoreTileGainmap(base, rect, orientation.width, orientation.height)
+        }
         oriented.prepareToDraw()
         traceOriginal("tile id=$logID sample=${key.sample} rect=${rect.left},${rect.top},${rect.right},${rect.bottom}" +
             " decoded=${oriented.width}x${oriented.height} ms=${SystemClock.elapsedRealtime() - start}")

@@ -64,6 +64,7 @@ object GalleryImageCache {
                 coroutineContext.ensureActive()
                 if (file.exists() && file.length() > 0L) return@withLock file.absolutePath
                 val bitmap = loadBitmap(context, uri, THUMB_SIZE) ?: return@withLock null
+                if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) bitmap.gainmap = null
                 val temporary = File(file.parentFile, "${file.name}.tmp")
                 try {
                     coroutineContext.ensureActive()

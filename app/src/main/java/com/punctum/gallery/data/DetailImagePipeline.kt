@@ -3,6 +3,7 @@ package com.punctum.gallery.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
+import android.os.Build
 import android.util.Log
 import androidx.core.graphics.drawable.toBitmap
 import coil.Coil
@@ -66,9 +67,9 @@ internal object DetailImagePipeline {
             .size(size.width, size.height)
             .scale(Scale.FIT)
             .precision(Precision.EXACT)
-            // The base and region layers use the same color space/configuration.
+            // Match region decoding. Retain the source primaries for Ultra HDR (often P3).
             .bitmapConfig(Bitmap.Config.ARGB_8888)
-            .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            .apply { if (Build.VERSION.SDK_INT < 34) colorSpace(ColorSpace.get(ColorSpace.Named.SRGB)) }
             .allowHardware(false)
             .crossfade(false)
             .build()

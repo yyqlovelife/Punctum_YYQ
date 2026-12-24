@@ -120,7 +120,9 @@ import com.punctum.gallery.ui.theme.Gold
 import com.punctum.gallery.ui.theme.DetailSerif
 import com.punctum.gallery.ui.theme.NotoSerifSc
 import com.punctum.gallery.ui.theme.galleryTitleFont
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -328,6 +330,7 @@ internal fun FilmReviewScreen(
             val projectionHeight = previousChrome + (maxHeight - previousChrome) * .49f + 44.dp
             Column(Modifier.fillMaxSize()) {
                 ProjectionScreen(
+                    hdrAllowed = lampOn && entranceComplete(),
                     targetPhoto = selected,
                     photos = photos,
                     projectionPhotos = visible,
@@ -545,11 +548,11 @@ private fun Modifier.filmCurtain(empty: Boolean): Modifier = drawWithCache {
     }
 }
 
-private data class LoadedFilmProjection(val photo: Photo, val bitmap: ImageBitmap)
+private data class LoadedFilmProjection(val photo: Photo, val bitmap: ImageBitmap, val glow: ImageBitmap)
 
 @Composable
 private fun ProjectionScreen(
-    targetPhoto: Photo?, photos: List<Photo>, projectionPhotos: List<Photo>,
+    hdrAllowed: Boolean, targetPhoto: Photo?, photos: List<Photo>, projectionPhotos: List<Photo>,
     infoVisible: Boolean, reveal: State<Float>, minimumMargin: androidx.compose.ui.unit.Dp,
     showUsageHint: Boolean, modifier: Modifier, gesturesEnabled: Boolean,
     onSelectPhoto: (Photo) -> Unit, onDeletePhoto: (Photo) -> Unit,
@@ -603,6 +606,10 @@ private fun ProjectionScreen(
     var deleteTargetCenterY by remember { mutableStateOf<Float?>(null) }
     val deleteVisible by remember { derivedStateOf { deleteDrag > 0f || deleteLocked } }
     val armed by remember { derivedStateOf { deleteLocked || deleteDrag >= DELETE_ARM_PROGRESS } }
+    val hdr = rememberPhotoHdr(
+        projectionPager, projectionPhotos,
+        dim = !hdrAllowed || targetPhoto == null || !hasDisplayedProjection || deleteVisible,
+    ) { reveal.value >= .90f }
     val settledPhoto = projectionPhotos.getOrNull(projectionPager.settledPage)
     val canDrag by rememberUpdatedState(gesturesEnabled && hasDisplayedProjection && !deleteLocked && !zoom.isActive &&
         settledPhoto?.uri == targetPhoto?.uri && targetPhoto != null && frames[targetPhoto.uri.toString()] != null)
@@ -616,7 +623,19 @@ private fun ProjectionScreen(
             it.photo.modifiedMillis == photo.modifiedMillis && it.photo.fileSizeBytes == photo.fileSizeBytes
         }?.let { return it }
         val bitmap = com.punctum.gallery.data.DetailImagePipeline.load(context, photo) ?: return null
-        return LoadedFilmProjection(photo, bitmap.asImageBitmap())
+        // The blur around the projection is a paper effect, not part of the HDR photograph.
+        val image = bitmap.asImageBitmap()
+        val glow = if (bitmap.photoHdrPeak() > 1f) {
+            withContext(Dispatchers.Default) {
+                val scale = min(1f, 512f / max(bitmap.width, bitmap.height))
+                val copy = Bitmap.createBitmap((bitmap.width * scale).roundToInt().coerceAtLeast(1),
+                    (bitmap.height * scale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(copy).drawBitmap(bitmap, null, Rect(0, 0, copy.width, copy.height),
+                    Paint(Paint.FILTER_BITMAP_FLAG))
+                copy.asImageBitmap()
+            }
+        } else image
+        return LoadedFilmProjection(photo, image, glow)
             .also { frame -> frames[photo.uri.toString()] = frame }
     }
 
@@ -761,35 +780,37 @@ private fun ProjectionScreen(
         if (targetPhoto != null) {
             // Mount before scrollToPage: an initial thumbnail can target any page,
             // and Pager must complete its first layout even while the image is hidden.
-            HorizontalPager(
-                state = projectionPager, key = { page -> projectionPhotos.getOrNull(page)?.uri.toString() },
-                beyondViewportPageCount = 1,
-                userScrollEnabled = gesturesEnabled && hasDisplayedProjection && !deleteVisible && !syncingTarget && !zoom.isActive,
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (deleteVisible || !hasDisplayedProjection) 0f else 1f },
-            ) { page ->
-                projectionPhotos.getOrNull(page)?.let { photo ->
-                    ProjectionPhotoContent(photo, frames[photo.uri.toString()], photos, infoVisible,
-                        if (photo.uri == targetPhoto.uri) reveal else still, minimumMargin, showUsageHint,
-                        Modifier.fillMaxSize().pointerInput(photo.uri, gesturesEnabled) {
-                            detectTapGestures { position ->
-                                if (gesturesEnabled && !zoom.isActive && !deleteVisible && !projectionPager.isScrollInProgress) {
-                                    val step = when (filmEdgeTap(position.x, size.width.toFloat())) {
-                                        FilmGesture.PREVIOUS -> -1
-                                        FilmGesture.NEXT -> 1
-                                        else -> 0
-                                    }
-                                    val next = projectionPager.currentPage + step
-                                    val destination = latestPhotos.getOrNull(next)
-                                    if (step != 0 && destination != null) scope.launch {
-                                        // Edge taps are immediate quick cuts; dragging keeps native paging.
-                                        projectionPager.scrollToPage(next)
-                                        selectPhoto(destination)
+            CompositionLocalProvider(LocalPhotoHdr provides hdr) {
+                HorizontalPager(
+                    state = projectionPager, key = { page -> projectionPhotos.getOrNull(page)?.uri.toString() },
+                    beyondViewportPageCount = 1,
+                    userScrollEnabled = gesturesEnabled && hasDisplayedProjection && !deleteVisible && !syncingTarget && !zoom.isActive,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (deleteVisible || !hasDisplayedProjection) 0f else 1f },
+                ) { page ->
+                    projectionPhotos.getOrNull(page)?.let { photo ->
+                        ProjectionPhotoContent(photo, frames[photo.uri.toString()], photos, infoVisible,
+                            if (photo.uri == targetPhoto.uri) reveal else still, minimumMargin, showUsageHint,
+                            Modifier.fillMaxSize().pointerInput(photo.uri, gesturesEnabled) {
+                                detectTapGestures { position ->
+                                    if (gesturesEnabled && !zoom.isActive && !deleteVisible && !projectionPager.isScrollInProgress) {
+                                        val step = when (filmEdgeTap(position.x, size.width.toFloat())) {
+                                            FilmGesture.PREVIOUS -> -1
+                                            FilmGesture.NEXT -> 1
+                                            else -> 0
+                                        }
+                                        val next = projectionPager.currentPage + step
+                                        val destination = latestPhotos.getOrNull(next)
+                                        if (step != 0 && destination != null) scope.launch {
+                                            // Edge taps are immediate quick cuts; dragging keeps native paging.
+                                            projectionPager.scrollToPage(next)
+                                            selectPhoto(destination)
+                                        }
                                     }
                                 }
-                            }
-                        }, zoom = zoom.takeIf { photo.uri == targetPhoto.uri },
-                        viewportInWindow = { projectionViewport },
-                        tilesEnabled = gesturesEnabled && !deleteVisible && !projectionPager.isScrollInProgress && photo.uri == targetPhoto.uri)
+                            }, zoom = zoom.takeIf { photo.uri == targetPhoto.uri },
+                            viewportInWindow = { projectionViewport },
+                            tilesEnabled = gesturesEnabled && !deleteVisible && !projectionPager.isScrollInProgress && photo.uri == targetPhoto.uri)
+                    }
                 }
             }
         }
@@ -862,7 +883,7 @@ private fun ProjectionPhotoContent(
             val imageWidth = fitted.width.dp.toPx()
             val imageHeight = fitted.height.dp.toPx()
             val bottom = center.y + imageHeight / 2f
-            drawImage(loaded.bitmap,
+            drawImage(loaded.glow,
                 dstOffset = IntOffset((center.x - imageWidth * .515f).roundToInt(), (center.y - imageHeight * .515f).roundToInt()),
                 dstSize = IntSize((imageWidth * 1.03f).roundToInt().coerceAtLeast(1), (imageHeight * 1.03f).roundToInt().coerceAtLeast(1)),
                 alpha = .18f)

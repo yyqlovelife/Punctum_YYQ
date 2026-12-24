@@ -46,6 +46,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -56,8 +57,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -77,6 +80,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -118,8 +122,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import com.punctum.gallery.CompletedPhotoMove
 import com.punctum.gallery.data.PhotoRepository
 import com.punctum.gallery.data.MotionPhotoService
@@ -156,8 +158,10 @@ private const val PHOTO_PINCH_ENABLED = true
 
 
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailScreen(
+    returningToList: Boolean,
     photos: List<Photo>,
     startIndex: Int,
     currentAlbumKey: String?,
@@ -197,7 +201,9 @@ internal fun DetailScreen(
     var committedDragProgress by remember { mutableStateOf(0f) }
     var deleteTransitionLocked by remember { mutableStateOf(false) }
     var pendingDeletedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val visiblePhotos = photos.filterNot { it.uri.toString() in pendingDeletedUris }
+    val visiblePhotos = remember(photos, pendingDeletedUris) {
+        if (pendingDeletedUris.isEmpty()) photos else photos.filterNot { it.uri.toString() in pendingDeletedUris }
+    }
     val deleteLocked = rememberUpdatedState(deleteTransitionLocked)
     val displayedDetailUris = remember { mutableSetOf<String>() }
     val deleteVisible = deleteDragProgress > 0f || deleteCommitProgress > 0f
@@ -320,20 +326,13 @@ internal fun DetailScreen(
         }
     }
 
-    DisposableEffect(activity, controlsVisible) {
-        val window = activity?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        if (controlsVisible) {
-            controller?.show(WindowInsetsCompat.Type.statusBars())
-        } else {
-            controller?.hide(WindowInsetsCompat.Type.statusBars())
-        }
-        onDispose {
-            controller?.show(WindowInsetsCompat.Type.statusBars())
-        }
-    }
-
-    val returningFlight = LocalSharedPhotoMotion.current?.flight
+    val flight = LocalSharedPhotoMotion.current?.flight
+    val hdr = rememberPhotoHdr(
+        pagerState, visiblePhotos,
+        dim = returningToList || livePlaybackActive || showMovePicker || savingPhoto ||
+            deleteVisible || completedMove != null,
+    ) { flight == null }
+    val returningFlight = flight
         ?.takeIf { it.unifiedContent && it.detailAnchor != null }
     Box(
         modifier = Modifier
@@ -507,41 +506,43 @@ internal fun DetailScreen(
                 )
             }
         } else if (!deleteVisible) {
-            HorizontalPager(
-                state = pagerState,
-                userScrollEnabled = !livePlaybackActive && !photoPinching,
-                modifier = Modifier.fillMaxSize(),
-            ) { page ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(if (returningFlight != null) Modifier else Modifier.background(Ink)),
-                ) {
-                    ImmersivePhoto(
-                        photo = visiblePhotos[page],
-                        displayNumber = page + 1,
-                        onTapLeft = {
-                            if (pagerState.currentPage > 0) {
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    pagerState.scrollToPage(pagerState.currentPage - 1)
+            CompositionLocalProvider(LocalPhotoHdr provides hdr) {
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = !livePlaybackActive && !photoPinching,
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (returningFlight != null) Modifier else Modifier.background(Ink)),
+                    ) {
+                        ImmersivePhoto(
+                            photo = visiblePhotos[page],
+                            displayNumber = page + 1,
+                            onTapLeft = {
+                                if (pagerState.currentPage > 0) {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        pagerState.scrollToPage(pagerState.currentPage - 1)
+                                    }
                                 }
-                            }
-                        },
-                        onTapRight = {
-                            if (pagerState.currentPage < visiblePhotos.lastIndex) {
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    pagerState.scrollToPage(pagerState.currentPage + 1)
+                            },
+                            onTapRight = {
+                                if (pagerState.currentPage < visiblePhotos.lastIndex) {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        pagerState.scrollToPage(pagerState.currentPage + 1)
+                                    }
                                 }
-                            }
-                        },
-                        onToggleControls = { controlsVisible = !controlsVisible },
-                        animateImage = false,
-                        onImageVisible = { displayedDetailUris.add(visiblePhotos[page].uri.toString()) },
-                        onLivePlaybackChanged = { livePlaybackActive = it },
-                        sharedMotion = true,
-                        pinchEnabled = PHOTO_PINCH_ENABLED && page == pagerState.currentPage,
-                        onPinchActiveChanged = { photoPinching = it },
-                    )
+                            },
+                            onToggleControls = { controlsVisible = !controlsVisible },
+                            animateImage = false,
+                            onImageVisible = { displayedDetailUris.add(visiblePhotos[page].uri.toString()) },
+                            onLivePlaybackChanged = { livePlaybackActive = it },
+                            sharedMotion = true,
+                            pinchEnabled = PHOTO_PINCH_ENABLED && page == pagerState.currentPage,
+                            onPinchActiveChanged = { photoPinching = it },
+                        )
+                    }
                 }
             }
         } else {
@@ -635,7 +636,7 @@ internal fun DetailScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

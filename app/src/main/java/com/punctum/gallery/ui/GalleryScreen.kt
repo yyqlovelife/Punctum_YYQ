@@ -445,8 +445,7 @@ private fun GalleryHeader(
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { onDoubleTapTop() })
             }
-            // DetailScreen temporarily hides the status bar. Keep the gallery header's inset
-            // stable underneath it so the title does not jump down when the status bar returns.
+            // Keep the header and shared photo anchors fixed as the status bar hides and returns.
             .padding(top = statusBarTop)
             .padding(start = 24.dp, end = 12.dp, top = 18.dp, bottom = 16.dp),
     ) {
