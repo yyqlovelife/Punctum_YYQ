@@ -801,13 +801,16 @@ private fun ImmersivePhoto(
     )
     val compact = captionLayout == DetailCaptionLayout.PORTRAIT
     val aspect = if (compact) photo.aspectRatio else photo.aspectRatio.coerceAtLeast(0.1f)
+    val alignTop = captionLayout.alignPhotoToTop(aspect)
+    val pageWidth = if (compact || captionLayout == DetailCaptionLayout.SQUARE) {
+        with(density) { hostView.width.toDp() }
+    } else screenWidth
     // Reserve the same caption space as a 3:4 print for taller portraits.
-    val pageWidth = if (compact) with(density) { hostView.width.toDp() } else screenWidth
     val insetWidth = if (compact && aspect < 0.75f) pageWidth * (aspect / 0.75f) else null
     val insetWidthPx = with(density) { insetWidth?.toPx() }
     val frameWidth = if (insetWidth == null) Modifier.fillMaxWidth() else Modifier.width(insetWidth)
     val imageHeight = (insetWidth ?: pageWidth) / aspect
-    val imageTop = if (aspect < 1f) {
+    val imageTop = if (alignTop) {
         0.dp
     } else {
         (screenHeight * 0.5f - 40.dp - imageHeight * 0.5f).coerceAtLeast(0.dp)
@@ -1100,7 +1103,8 @@ private fun ImmersivePhoto(
             DetailPhotoFrame(
                 photo = photo,
                 aspect = aspect,
-                portraitWidth = frameWidth.align(Alignment.CenterHorizontally),
+                alignTop = alignTop,
+                frameWidth = frameWidth.align(Alignment.CenterHorizontally),
                 screenHeight = screenHeight,
                 animateImage = animateImage,
                 onImageVisible = onImageVisible,
@@ -1152,35 +1156,40 @@ private fun SingleColumnCaption(
     layout: DetailCaptionLayout,
     availableHeight: Dp,
 ) {
-    val landscape = layout == DetailCaptionLayout.LANDSCAPE
     val fields = photo.detailFields(legacy = layout == DetailCaptionLayout.ORIGINAL)
     val camera = photo.device?.takeIf { it.isNotBlank() }
     val address = location?.takeIf { it.isNotBlank() }
     val date = photo.dateTaken?.takeIf { it.isNotBlank() }
-    val dateGap = if (landscape && address != null && date != null) 2.dp else 0.dp
+    val rows = fields.size + listOfNotNull(address, date, camera).size
+    // Keep the same type when metadata arrives. Only the gaps depend on free space.
+    val compactType = layout.useCompactCaptionType
+    val compactSpacing = with(LocalDensity.current) {
+        val textHeight = 23.5.sp.toDp() + 16.5.sp.toDp() * rows
+        useCompactCaptionSpacing(layout, availableHeight, textHeight)
+    }
+    val dateGap = if (compactSpacing && address != null && date != null) 2.dp else 0.dp
     // A nearly square landscape leaves as little as 204 dp. Use any missing rows
     // first, then reduce the two larger gaps and at most 1 sp of line spacing.
-    val compression = if (landscape) {
-        val rows = fields.size + listOfNotNull(address, date, camera).size
+    val compression = if (compactSpacing) {
         // Gaps, title line, body lines and 11 dp of bottom clearance.
         val preferred = 32.dp + 6.dp + dateGap + 15.dp + 23.5.dp + 16.5.dp * rows + 11.dp
         ((preferred - availableHeight) / 34.dp).coerceIn(0f, 1f)
     } else 0f
-    val title = if (landscape) LandscapeTitleStyle else DetailTitleStyle
-    val body = if (landscape) {
+    val title = if (compactType) CompactTitleStyle else DetailTitleStyle
+    val body = if (compactType) {
         DetailTextStyle.copy(fontSize = 12.75.sp, lineHeight = (16.5f - compression).sp, letterSpacing = 0.12.sp)
     } else DetailTextStyle
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 30.dp)) {
-        Spacer(Modifier.height(if (landscape) 32.dp - 18.dp * compression else 34.dp))
+        Spacer(Modifier.height(if (compactSpacing) 32.dp - 18.dp * compression else 34.dp))
         Text("No.$number", style = title, color = Bone)
-        Spacer(Modifier.height(if (landscape) 6.dp else 18.dp))
+        Spacer(Modifier.height(if (compactSpacing) 6.dp else 18.dp))
         if (address != null) {
-            Text(address, style = if (landscape) body.copy(letterSpacing = 0.35.sp) else body, color = Bone)
+            Text(address, style = if (compactType) body.copy(letterSpacing = 0.35.sp) else body, color = Bone)
         }
         if (dateGap > 0.dp) Spacer(Modifier.height(dateGap))
         if (date != null) Text(date, style = body, color = Bone)
-        Spacer(Modifier.height(if (landscape) 15.dp - 8.dp * compression else 19.dp))
+        Spacer(Modifier.height(if (compactSpacing) 15.dp - 8.dp * compression else 19.dp))
         if (camera != null) Text("Camera: $camera", style = body, color = Bone)
         fields.forEach { (key, value) -> Text("$key: $value", style = body, color = Bone) }
         Spacer(Modifier.navigationBarsPadding().height(86.dp))
@@ -1191,7 +1200,8 @@ private fun SingleColumnCaption(
 private fun DetailPhotoFrame(
     photo: Photo,
     aspect: Float,
-    portraitWidth: Modifier,
+    alignTop: Boolean,
+    frameWidth: Modifier,
     screenHeight: Dp,
     animateImage: Boolean,
     onImageVisible: () -> Unit,
@@ -1204,7 +1214,7 @@ private fun DetailPhotoFrame(
     tilesEnabled: Boolean = false,
     sharedMotion: Boolean = false,
 ) {
-    if (aspect < 1f) {
+    if (alignTop) {
         DetailImageContent(
             photo = photo,
             zoomPose = zoomPose, viewportInWindow = viewportInWindow, tilesEnabled = tilesEnabled,
@@ -1215,7 +1225,7 @@ private fun DetailPhotoFrame(
             modifier = Modifier
                 .zIndex(1f)
                 .then(if (sharedMotion) Modifier.sharedPhotoMotion(photo.uri.toString(), detail = true) else Modifier)
-                .then(portraitWidth)
+                .then(frameWidth)
                 .aspectRatio(aspect)
                 .then(photoTransform),
         )
@@ -1727,7 +1737,7 @@ private val DetailTitleStyle = TextStyle(
     lineHeightStyle = DetailLineHeightStyle,
 )
 
-private val LandscapeTitleStyle = DetailTitleStyle.copy(fontSize = 19.5.sp, lineHeight = 23.5.sp)
+private val CompactTitleStyle = DetailTitleStyle.copy(fontSize = 19.5.sp, lineHeight = 23.5.sp)
 
 private val DetailTextStyle = TextStyle(
     fontFamily = DetailSerif,
