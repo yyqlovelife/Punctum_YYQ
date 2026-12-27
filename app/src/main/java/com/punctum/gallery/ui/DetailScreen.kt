@@ -145,7 +145,9 @@ import kotlin.math.roundToInt
 // Single rollback switch for the new photo-only gesture.
 private const val PHOTO_PINCH_ENABLED = true
 
-
+// Ink is slightly gray in an HDR window. Keep every page and transition at
+// zero RGB even while the window changes between SDR and HDR.
+private val DetailBackground = Color.Black
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -202,7 +204,7 @@ internal fun DetailScreen(
 
     if (visiblePhotos.isEmpty()) {
         LaunchedEffect(Unit) { onClose() }
-        Box(Modifier.fillMaxSize().background(Ink))
+        Box(Modifier.fillMaxSize().background(DetailBackground))
         return
     }
 
@@ -331,7 +333,7 @@ internal fun DetailScreen(
             .fillMaxSize()
             .drawBehind {
                 val opacity = returningFlight?.let { 1f - it.progress.value } ?: 1f
-                drawRect(Ink.copy(alpha = opacity))
+                drawRect(DetailBackground.copy(alpha = opacity))
             }
             .onSizeChanged { detailRootHeightPx = it.height.toFloat() }
             .pointerInput(visiblePhotos, pagerState.currentPage, savingPhoto) {
@@ -470,7 +472,7 @@ internal fun DetailScreen(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer { translationX = screenWidthPx * (1f - moveSlide) }
-                    .background(Ink),
+                    .background(DetailBackground),
             ) {
                 ImmersivePhoto(
                     photo = moveTo,
@@ -486,7 +488,7 @@ internal fun DetailScreen(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer { translationX = -screenWidthPx * moveSlide }
-                    .background(Ink),
+                    .background(DetailBackground),
             ) {
                 ImmersivePhoto(
                     photo = moveFrom,
@@ -508,7 +510,7 @@ internal fun DetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (returningFlight != null) Modifier else Modifier.background(Ink)),
+                            .then(if (returningFlight != null) Modifier else Modifier.background(DetailBackground)),
                     ) {
                         ImmersivePhoto(
                             photo = visiblePhotos[page],
@@ -560,7 +562,7 @@ internal fun DetailScreen(
                             ) - detailRootHeightPx / 2f,
                         density = density,
                     )
-                    .background(Ink)
+                    .background(DetailBackground)
                     .border(
                         width = 0.75.dp,
                         color = Bone.copy(alpha = deleteCardBorderAlpha),
@@ -585,7 +587,7 @@ internal fun DetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Ink),
+                    .background(DetailBackground),
             ) {
                 ImmersivePhoto(
                     photo = photo,
