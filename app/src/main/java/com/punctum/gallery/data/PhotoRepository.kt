@@ -921,12 +921,17 @@ object PhotoRepository {
         }
     }
 
-    private fun hasFullMediaAccess(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_MEDIA_IMAGES,
-            ) == PackageManager.PERMISSION_GRANTED
+    // MediaStore photo access changed in Android 13. On older releases
+    // ACCESS_MEDIA_LOCATION alone does not authorize reading another app's photos.
+    internal val imageReadPermission: String
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    internal fun hasFullMediaAccess(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, imageReadPermission) == PackageManager.PERMISSION_GRANTED
 
     private fun Uri.toMediaStoreRelativePath(): String? {
         if (SystemAlbum.isAlbumUri(this)) {

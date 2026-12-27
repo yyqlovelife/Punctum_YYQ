@@ -38,7 +38,7 @@ internal fun Photo.detailFields(legacy: Boolean = false): List<Pair<String, Stri
     field("Exposure Time", shutter)
     field("Focal Length", focalLength)
     field(if (legacy) "Aperture" else "Lens Aperture", displayAperture(aperture))
-    if (legacy) field("ISO", iso) else field("ISO Sensitivity", iso?.removePrefix("ISO ")?.trim())
+    field(if (legacy) "ISO" else "ISO Sensitivity", iso?.removePrefix("ISO ")?.trim())
     field("Resolution", resolutionText)
     field("File Size", fileSizeText)
 }

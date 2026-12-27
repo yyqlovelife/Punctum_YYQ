@@ -3,14 +3,11 @@ package com.punctum.gallery.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.BitmapRegionDecoder
 import android.graphics.ColorSpace
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect as AndroidRect
 import android.graphics.RectF
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.Canvas
@@ -25,9 +22,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
-import androidx.exifinterface.media.ExifInterface
-import com.punctum.gallery.data.openStillStream
-import com.punctum.gallery.model.OriginalOrientation
+import com.punctum.gallery.data.OriginalImageSource
+import com.punctum.gallery.data.openOriginalImage
+import com.punctum.gallery.data.orientationMatrix
 import com.punctum.gallery.model.OriginalPixelRect
 import com.punctum.gallery.model.OriginalTileKey
 import com.punctum.gallery.model.Photo
@@ -41,7 +38,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.Closeable
-import java.io.InputStream
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -336,11 +332,10 @@ internal fun OriginalPhotoTiles(
 
 /** Native decoder access/close share one lock; cancellation can reject results but cannot interrupt native decode. */
 private class OriginalTileSource(
-    private val decoder: BitmapRegionDecoder,
-    val orientation: OriginalOrientation,
-    private val resource: Closeable?,
+    private val source: OriginalImageSource,
     private val logID: Int,
 ) : Closeable {
+    val orientation = source.orientation
     private val lock = Any()
     private var closed = false
 
@@ -359,7 +354,7 @@ private class OriginalTileSource(
             inPreferredConfig = Bitmap.Config.ARGB_8888
             if (Build.VERSION.SDK_INT < 34) inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
         }
-        val raw = decoder.decodeRegion(AndroidRect(encoded.left, encoded.top, encoded.right, encoded.bottom), options)
+        val raw = source.decoder.decodeRegion(AndroidRect(encoded.left, encoded.top, encoded.right, encoded.bottom), options)
             ?: return@synchronized null
         val oriented = orientOriginalBitmap(raw, orientation.exif)
         if (oriented !== raw) raw.recycle()
@@ -375,69 +370,25 @@ private class OriginalTileSource(
     override fun close() = synchronized(lock) {
         if (!closed) {
             closed = true
-            decoder.recycle()
-            runCatching { resource?.close() }
+            source.close()
         }
     }
 }
 
-@Suppress("DEPRECATION")
 private fun openOriginalTileSource(context: Context, photo: Photo): OriginalTileSource? {
     val id = "${photo.uri}:${photo.modifiedMillis}:${photo.fileSizeBytes}".hashCode()
     val started = SystemClock.elapsedRealtime()
-    val orientation = runCatching {
-        openStillStream(context, photo.uri, photo.stillImageByteCount)?.use {
-            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        } ?: ExifInterface.ORIENTATION_NORMAL
-    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    var resource: Closeable? = null
-    try {
-        val decoder = if (photo.stillImageByteCount != null) {
-            // Motion JPEG only: never feed its trailing MP4 to this decoder.
-            val stream: InputStream = openStillStream(context, photo.uri, photo.stillImageByteCount) ?: return null
-            resource = stream
-            BitmapRegionDecoder.newInstance(stream, false)
-        } else {
-            var descriptor: ParcelFileDescriptor? = null
-            try {
-                descriptor = context.contentResolver.openFileDescriptor(photo.uri, "r")
-                resource = descriptor
-                descriptor?.let { BitmapRegionDecoder.newInstance(it.fileDescriptor, false) }
-                    ?: throw IllegalStateException("No seekable descriptor")
-            } catch (error: Exception) {
-                runCatching { descriptor?.close() }
-                val stream = openStillStream(context, photo.uri, null) ?: return null
-                resource = stream
-                BitmapRegionDecoder.newInstance(stream, false)
-            }
-        }
-        if (decoder == null) { resource?.close(); return null }
-        val sourceOrientation = OriginalOrientation(decoder.width, decoder.height, orientation)
-        traceOriginal("source id=$id encoded=${decoder.width}x${decoder.height} exif=$orientation" +
-            " oriented=${sourceOrientation.width}x${sourceOrientation.height} ms=${SystemClock.elapsedRealtime() - started}")
-        return OriginalTileSource(decoder, sourceOrientation, resource, id)
-    } catch (error: Exception) {
-        runCatching { resource?.close() }
-        traceOriginal("source-unavailable id=$id error=${error.javaClass.simpleName}")
-        return null
-    }
+    val source = openOriginalImage(context, photo) ?: return null
+    val o = source.orientation
+    traceOriginal("source id=$id encoded=${o.encodedWidth}x${o.encodedHeight} exif=${o.exif}" +
+        " oriented=${o.width}x${o.height} ms=${SystemClock.elapsedRealtime() - started}")
+    return OriginalTileSource(source, id)
 }
 
 private fun orientOriginalBitmap(bitmap: Bitmap, exif: Int): Bitmap {
     if (exif !in 2..8) return bitmap
-    val w = bitmap.width.toFloat()
-    val h = bitmap.height.toFloat()
-    val values = when (exif) {
-        2 -> floatArrayOf(-1f, 0f, w, 0f, 1f, 0f, 0f, 0f, 1f)
-        3 -> floatArrayOf(-1f, 0f, w, 0f, -1f, h, 0f, 0f, 1f)
-        4 -> floatArrayOf(1f, 0f, 0f, 0f, -1f, h, 0f, 0f, 1f)
-        5 -> floatArrayOf(0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
-        6 -> floatArrayOf(0f, -1f, h, 1f, 0f, 0f, 0f, 0f, 1f)
-        7 -> floatArrayOf(0f, -1f, h, -1f, 0f, w, 0f, 0f, 1f)
-        else -> floatArrayOf(0f, 1f, 0f, -1f, 0f, w, 0f, 0f, 1f)
-    }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
-        Matrix().apply { setValues(values) }, true)
+        orientationMatrix(bitmap.width, bitmap.height, exif), true)
 }
 
 private fun originalFitRect(sourceWidth: Int, sourceHeight: Int, width: Float, height: Float): Rect {

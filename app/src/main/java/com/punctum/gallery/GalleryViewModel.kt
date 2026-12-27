@@ -151,6 +151,15 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun onMediaAccessChanged() {
+        // The first album query may have completed while the system permission
+        // sheet was still open. Do not keep that empty result until the next launch.
+        systemAlbumsJob?.cancel()
+        systemAlbums = null
+        loadSystemAlbums()
+        refreshCurrentData()
+    }
+
     fun loadSystemAlbums() {
         if (systemAlbums != null || systemAlbumsJob?.isActive == true) return
         systemAlbumsJob = viewModelScope.launch {

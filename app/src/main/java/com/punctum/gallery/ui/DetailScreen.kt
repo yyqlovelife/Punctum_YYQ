@@ -3,25 +3,20 @@ package com.punctum.gallery.ui
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ClipData
-import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.view.HapticFeedbackConstants
-import android.view.PixelCopy
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,6 +34,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -53,7 +49,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,19 +66,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -133,25 +127,20 @@ import com.punctum.gallery.ui.theme.Bone
 import com.punctum.gallery.ui.theme.DetailSerif
 import com.punctum.gallery.ui.theme.Gold
 import com.punctum.gallery.ui.theme.Ink
-import com.punctum.gallery.ui.theme.Muted
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import coil.request.ImageRequest
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.coroutines.resume
 
 // Single rollback switch for the new photo-only gesture.
 private const val PHOTO_PINCH_ENABLED = true
@@ -179,7 +168,6 @@ internal fun DetailScreen(
 ) {
     if (photos.isEmpty()) return
     val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val hostView = LocalView.current
     val scope = rememberCoroutineScope()
     var photoPinching by remember { mutableStateOf(false) }
@@ -187,7 +175,10 @@ internal fun DetailScreen(
     var controlsVisible by remember { mutableStateOf(false) }
     var showMovePicker by remember { mutableStateOf(false) }
     var centerToast by remember { mutableStateOf<String?>(null) }
-    var savingPhoto by remember { mutableStateOf(false) }
+    var saveJob by remember { mutableStateOf<Job?>(null) }
+    val savingPhoto = saveJob != null
+    val saveProgress = remember { mutableFloatStateOf(-1f) }
+    BackHandler(enabled = savingPhoto) { saveJob?.cancel() }
     var deleteToastVisible by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -220,6 +211,7 @@ internal fun DetailScreen(
     ) { visiblePhotos.size }
     val currentPage = pagerState.currentPage.coerceAtMost(visiblePhotos.lastIndex)
     val currentPhoto = visiblePhotos.getOrNull(currentPage)
+    var printPage by remember(currentPhoto?.uri, currentPage) { mutableStateOf<DetailPage?>(null) }
     val deleteReplacementIndex = when {
         currentPage < visiblePhotos.lastIndex -> currentPage + 1
         currentPage > 0 -> currentPage - 1
@@ -329,7 +321,7 @@ internal fun DetailScreen(
     val flight = LocalSharedPhotoMotion.current?.flight
     val hdr = rememberPhotoHdr(
         pagerState, visiblePhotos,
-        dim = returningToList || livePlaybackActive || showMovePicker || savingPhoto ||
+        dim = returningToList || livePlaybackActive || showMovePicker ||
             deleteVisible || completedMove != null,
     ) { flight == null }
     val returningFlight = flight
@@ -342,7 +334,8 @@ internal fun DetailScreen(
                 drawRect(Ink.copy(alpha = opacity))
             }
             .onSizeChanged { detailRootHeightPx = it.height.toFloat() }
-            .pointerInput(visiblePhotos, pagerState.currentPage) {
+            .pointerInput(visiblePhotos, pagerState.currentPage, savingPhoto) {
+                if (savingPhoto) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (deleteLocked.value || pinchLocked.value) return@awaitEachGesture
@@ -534,13 +527,14 @@ internal fun DetailScreen(
                                     }
                                 }
                             },
-                            onToggleControls = { controlsVisible = !controlsVisible },
+                            onToggleControls = { if (!savingPhoto) controlsVisible = !controlsVisible },
                             animateImage = false,
                             onImageVisible = { displayedDetailUris.add(visiblePhotos[page].uri.toString()) },
                             onLivePlaybackChanged = { livePlaybackActive = it },
                             sharedMotion = true,
                             pinchEnabled = PHOTO_PINCH_ENABLED && page == pagerState.currentPage,
                             onPinchActiveChanged = { photoPinching = it },
+                            onPageReady = { if (page == pagerState.currentPage) printPage = it },
                         )
                     }
                 }
@@ -629,7 +623,7 @@ internal fun DetailScreen(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible || savingPhoto,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(140)),
         ) {
@@ -640,6 +634,15 @@ internal fun DetailScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (savingPhoto) {
+                    PressFeedbackIconButton(onClick = { saveJob?.cancel() }, activateImmediatelyOnRelease = true) {
+                        Icon(Icons.Outlined.Close, contentDescription = "取消保存", tint = Bone)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    PrintProgress(saveProgress)
+                    Spacer(Modifier.width(8.dp))
+                    return@Row
+                }
                 PressFeedbackIconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = Bone)
                 }
@@ -655,28 +658,32 @@ internal fun DetailScreen(
                         Icon(Icons.Outlined.Edit, contentDescription = "使用 Lightroom 编辑", tint = Bone)
                     }
                     PressFeedbackIconButton(
-                        enabled = !savingPhoto,
+                        enabled = printPage?.photo?.uri == photo.uri && !pagerState.isScrollInProgress,
+                        activateImmediatelyOnRelease = true,
                         onClick = {
-                            scope.launch {
-                                savingPhoto = true
+                            val page = printPage
+                            if (page != null && page.photo.uri == photo.uri && saveJob == null) {
+                                saveProgress.floatValue = -1f
                                 centerToast = null
                                 controlsVisible = false
-                                delay(220)
-                                val saved = activity?.let {
-                                    saveDetailPageToPunctumAlbum(context, it)
-                                } == true
-                                savingPhoto = false
-                                showCenterMessage(
-                                    if (saved) "已保存当前页面到系统相册 Punctum"
-                                    else "保存失败，请稍后重试",
-                                )
+                                saveJob = scope.launch {
+                                    try {
+                                        val result = saveDetailPageToPunctumAlbum(context, page) { saveProgress.floatValue = it }
+                                        showCenterMessage(result.message)
+                                    } catch (cancelled: CancellationException) {
+                                        showCenterMessage("已取消保存")
+                                        throw cancelled
+                                    } finally {
+                                        saveJob = null
+                                    }
+                                }
                             }
                         },
                     ) {
                         Icon(
                             Icons.Outlined.Download,
                             contentDescription = "保存到 Punctum 图集",
-                            tint = if (savingPhoto) Muted else Bone,
+                            tint = Bone,
                         )
                     }
                     PressFeedbackIconButton(
@@ -709,6 +716,31 @@ internal fun DetailScreen(
     }
 }
 
+/** Replace the toolbar actions in place. The photo stays visible and the print never sees the UI. */
+@Composable
+private fun PrintProgress(progress: FloatState) {
+    Row(
+        modifier = Modifier
+            .background(Ink.copy(alpha = .82f), CircleShape)
+            // A second tap in the former download slot must not skip to the next photo.
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val ring = Modifier.size(17.dp).semantics { contentDescription = "保存进度" }
+        if (progress.floatValue <= 0f) {
+            CircularProgressIndicator(modifier = ring, color = Gold, strokeWidth = 2.dp)
+        } else {
+            CircularProgressIndicator(
+                progress = { progress.floatValue.coerceIn(0f, 1f) },
+                modifier = ring, color = Gold, trackColor = Bone.copy(alpha = .2f), strokeWidth = 2.dp,
+            )
+        }
+        Spacer(Modifier.width(9.dp))
+        Text("保存中", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), color = Bone)
+    }
+}
+
 @Composable
 private fun ImmersivePhoto(
     photo: Photo,
@@ -722,6 +754,7 @@ private fun ImmersivePhoto(
     sharedMotion: Boolean = false,
     pinchEnabled: Boolean = false,
     onPinchActiveChanged: (Boolean) -> Unit = {},
+    onPageReady: (DetailPage) -> Unit = {},
 ) {
     val context = LocalContext.current
     val pinchScope = rememberCoroutineScope()
@@ -784,7 +817,6 @@ private fun ImmersivePhoto(
     val screenWidth = configuration.screenWidthDp.dp
     val density = LocalDensity.current
     val hostView = LocalView.current
-    val screenHeight = with(density) { hostView.height.toDp() }
     val detailViewport = { androidx.compose.ui.geometry.Rect(0f, 0f, hostView.width.toFloat(), hostView.height.toFloat()) }
     var placeName by remember(photo.uri) { mutableStateOf<String?>(null) }
     var motionPlaybackMode by remember(photo.uri) {
@@ -800,6 +832,10 @@ private fun ImmersivePhoto(
     val captionLayout = detailCaptionLayout(
         useNative16x9Layout(), photo.width, photo.height,
     )
+    // Keep the original photo, gestures and Live overlay on the same origin.
+    // The native single-column design can use the gesture strip, but not system buttons.
+    val buttons = if (captionLayout.useCompactCaptionType) WindowInsets.tappableElement.getBottom(density) else 0
+    val screenHeight = with(density) { (hostView.height - buttons).coerceAtLeast(0).toDp() }
     val compact = captionLayout == DetailCaptionLayout.PORTRAIT
     val aspect = if (compact) photo.aspectRatio else photo.aspectRatio.coerceAtLeast(0.1f)
     val alignTop = captionLayout.alignPhotoToTop(aspect)
@@ -821,7 +857,7 @@ private fun ImmersivePhoto(
     val badgeHotWidthPx = with(density) { LIVE_BADGE_HOT_WIDTH.toPx() }
     val badgeHotHeightPx = with(density) { LIVE_BADGE_HOT_HEIGHT.toPx() }
 
-    LaunchedEffect(photo.uri) {
+    LaunchedEffect(photo.uri, photo.latLong) {
         placeName = photo.latLong?.let { PhotoRepository.reverseGeocode(context, it[0], it[1]) }
     }
 
@@ -1029,6 +1065,8 @@ private fun ImmersivePhoto(
                                 }
                                 val change =
                                     event.changes.firstOrNull { it.id == down.id } ?: break
+                                // The caption consumes release only after a successful long press.
+                                if (change.isConsumed) moved = true
                                 tapPosition = change.position
                                 total += change.positionChange()
                                 if (total.getDistance() > viewConfiguration.touchSlop) {
@@ -1127,73 +1165,20 @@ private fun ImmersivePhoto(
                     1f - flight.progress.value
                 } else 1f
             }) {
-                val location = placeName ?: photo.coordinateText
+                val editor = rememberCaptionEditor(photo, placeName, displayNumber,
+                    enabled = pinchEnabled && !pinchActive && !playbackActive && navigationFlight == null)
+                val available = screenHeight - imageTop - imageHeight
+                val page = remember(photo, displayNumber, editor.text, captionLayout, pageWidth, available, density) {
+                    DetailPage(photo, displayNumber, editor.text, captionLayout, pageWidth, available, density)
+                }
+                SideEffect { onPageReady(page) }
                 if (compact) {
-                    CompactPortraitCaption(
-                        photo = photo,
-                        number = displayNumber,
-                        location = location,
-                        modifier = Modifier.fillMaxWidth().height(screenHeight - imageHeight),
-                    )
+                    CompactPortraitCaption(page, Modifier.fillMaxWidth().height(available), editor.target)
                 } else {
-                    SingleColumnCaption(
-                        photo = photo,
-                        number = displayNumber,
-                        location = location,
-                        layout = captionLayout,
-                        availableHeight = screenHeight - imageTop - imageHeight,
-                    )
+                    SingleColumnCaption(page, editor.target)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SingleColumnCaption(
-    photo: Photo,
-    number: Int,
-    location: String?,
-    layout: DetailCaptionLayout,
-    availableHeight: Dp,
-) {
-    val fields = photo.detailFields(legacy = layout == DetailCaptionLayout.ORIGINAL)
-    val camera = photo.device?.takeIf { it.isNotBlank() }
-    val address = location?.takeIf { it.isNotBlank() }
-    val date = photo.dateTaken?.takeIf { it.isNotBlank() }
-    val rows = fields.size + listOfNotNull(address, date, camera).size
-    // Keep the same type when metadata arrives. Only the gaps depend on free space.
-    val compactType = layout.useCompactCaptionType
-    val compactSpacing = with(LocalDensity.current) {
-        val textHeight = 23.5.sp.toDp() + 16.5.sp.toDp() * rows
-        useCompactCaptionSpacing(layout, availableHeight, textHeight)
-    }
-    val dateGap = if (compactSpacing && address != null && date != null) 2.dp else 0.dp
-    // A nearly square landscape leaves as little as 204 dp. Use any missing rows
-    // first, then reduce the two larger gaps and at most 1 sp of line spacing.
-    val compression = if (compactSpacing) {
-        // Gaps, title line, body lines and 11 dp of bottom clearance.
-        val preferred = 32.dp + 6.dp + dateGap + 15.dp + 23.5.dp + 16.5.dp * rows + 11.dp
-        ((preferred - availableHeight) / 34.dp).coerceIn(0f, 1f)
-    } else 0f
-    val title = if (compactType) CompactTitleStyle else DetailTitleStyle
-    val body = if (compactType) {
-        DetailTextStyle.copy(fontSize = 12.75.sp, lineHeight = (16.5f - compression).sp, letterSpacing = 0.12.sp)
-    } else DetailTextStyle
-
-    Column(Modifier.fillMaxWidth().padding(horizontal = 30.dp)) {
-        Spacer(Modifier.height(if (compactSpacing) 32.dp - 18.dp * compression else 34.dp))
-        Text("No.$number", style = title, color = Bone)
-        Spacer(Modifier.height(if (compactSpacing) 6.dp else 18.dp))
-        if (address != null) {
-            Text(address, style = if (compactType) body.copy(letterSpacing = 0.35.sp) else body, color = Bone)
-        }
-        if (dateGap > 0.dp) Spacer(Modifier.height(dateGap))
-        if (date != null) Text(date, style = body, color = Bone)
-        Spacer(Modifier.height(if (compactSpacing) 15.dp - 8.dp * compression else 19.dp))
-        if (camera != null) Text("Camera: $camera", style = body, color = Bone)
-        fields.forEach { (key, value) -> Text("$key: $value", style = body, color = Bone) }
-        Spacer(Modifier.navigationBarsPadding().height(86.dp))
     }
 }
 
@@ -1585,7 +1570,6 @@ internal fun View.performDeleteHaptic() {
 }
 
 private const val LIGHTROOM_PACKAGE = "com.adobe.lrmobile"
-private const val EXPORT_LONG_EDGE = 1920
 private const val LIVE_PHOTO_HOLD_MILLIS = 150L
 private const val LIVE_PHOTO_CROSSFADE_MILLIS = 200
 private val LIVE_BADGE_HOT_WIDTH = 44.dp
@@ -1606,120 +1590,6 @@ private fun openPhotoInLightroom(context: Context, photo: Photo): Boolean {
     }.getOrDefault(false)
 }
 
-private suspend fun saveDetailPageToPunctumAlbum(context: Context, activity: Activity): Boolean {
-    val pageBitmap = captureDetailPage(activity) ?: return false
-    return withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        var insertedUri: android.net.Uri? = null
-        var renderedBitmap: Bitmap? = null
-        try {
-            val rendered = pageBitmap.scaleLongEdgeTo(EXPORT_LONG_EDGE)
-            renderedBitmap = rendered
-            val fileName = "Punctum_${System.currentTimeMillis()}.jpg"
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(
-                        MediaStore.Images.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_DCIM}/Punctum",
-                    )
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                insertedUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: return@withContext false
-                resolver.openOutputStream(insertedUri, "w")?.use { output ->
-                    check(rendered.compress(Bitmap.CompressFormat.JPEG, 95, output))
-                } ?: error("Unable to open export destination")
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                check(resolver.update(insertedUri, values, null, null) > 0)
-            } else {
-                @Suppress("DEPRECATION")
-                val albumDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
-                    "Punctum",
-                )
-                check(albumDir.exists() || albumDir.mkdirs())
-                val outputFile = File(albumDir, fileName)
-                FileOutputStream(outputFile).use { output ->
-                    check(rendered.compress(Bitmap.CompressFormat.JPEG, 95, output))
-                }
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    @Suppress("DEPRECATION")
-                    put(MediaStore.Images.Media.DATA, outputFile.absolutePath)
-                }
-                insertedUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: error("Unable to index exported image")
-            }
-            true
-        } catch (_: Exception) {
-            insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            false
-        } finally {
-            renderedBitmap?.takeIf { it !== pageBitmap }?.recycle()
-            pageBitmap.recycle()
-        }
-    }
-}
-
-private suspend fun captureDetailPage(activity: Activity): Bitmap? =
-    withContext(Dispatchers.Main) {
-        val contentView = activity.findViewById<View>(android.R.id.content)
-            ?: return@withContext null
-        if (contentView.width <= 0 || contentView.height <= 0) return@withContext null
-
-        val location = IntArray(2)
-        contentView.getLocationInWindow(location)
-        val sourceRect = Rect(
-            location[0],
-            location[1],
-            location[0] + contentView.width,
-            location[1] + contentView.height,
-        )
-        val bitmap = Bitmap.createBitmap(
-            sourceRect.width(),
-            sourceRect.height(),
-            Bitmap.Config.ARGB_8888,
-        )
-
-        suspendCancellableCoroutine { continuation ->
-            try {
-                PixelCopy.request(
-                    activity.window,
-                    sourceRect,
-                    bitmap,
-                    { result ->
-                        if (!continuation.isActive) {
-                            bitmap.recycle()
-                        } else if (result == PixelCopy.SUCCESS) {
-                            continuation.resume(bitmap)
-                        } else {
-                            bitmap.recycle()
-                            continuation.resume(null)
-                        }
-                    },
-                    Handler(Looper.getMainLooper()),
-                )
-            } catch (_: Exception) {
-                bitmap.recycle()
-                if (continuation.isActive) continuation.resume(null)
-            }
-        }
-    }
-
-private fun Bitmap.scaleLongEdgeTo(targetLongEdge: Int): Bitmap {
-    val sourceLongEdge = max(width, height)
-    if (sourceLongEdge <= 0 || sourceLongEdge == targetLongEdge) return this
-    val scale = targetLongEdge.toFloat() / sourceLongEdge.toFloat()
-    val targetWidth = (width * scale).roundToInt().coerceAtLeast(1)
-    val targetHeight = (height * scale).roundToInt().coerceAtLeast(1)
-    return Bitmap.createScaledBitmap(this, targetWidth, targetHeight, true)
-}
-
 private val DetailLineHeightStyle = LineHeightStyle(
     alignment = LineHeightStyle.Alignment.Center,
     trim = LineHeightStyle.Trim.None,
@@ -1728,7 +1598,7 @@ private val DetailLineHeightStyle = LineHeightStyle(
 @Suppress("DEPRECATION")
 private val DetailPlatformStyle = PlatformTextStyle(includeFontPadding = false)
 
-private val DetailTitleStyle = TextStyle(
+internal val DetailTitleStyle = TextStyle(
     fontFamily = DetailSerif,
     fontWeight = FontWeight.SemiBold,
     fontSize = 22.sp,
@@ -1738,9 +1608,9 @@ private val DetailTitleStyle = TextStyle(
     lineHeightStyle = DetailLineHeightStyle,
 )
 
-private val CompactTitleStyle = DetailTitleStyle.copy(fontSize = 19.5.sp, lineHeight = 23.5.sp)
+internal val CompactTitleStyle = DetailTitleStyle.copy(fontSize = 19.5.sp, lineHeight = 23.5.sp)
 
-private val DetailTextStyle = TextStyle(
+internal val DetailTextStyle = TextStyle(
     fontFamily = DetailSerif,
     fontWeight = FontWeight.Normal,
     fontSize = 14.sp,

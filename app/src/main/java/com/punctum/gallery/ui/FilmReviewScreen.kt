@@ -957,27 +957,32 @@ private fun ProjectionPhotoContent(
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
         )
         if (photo != null && showInformation) {
+            val editor = rememberCaptionEditor(photo, place, number ?: 1,
+                enabled = infoVisible && tilesEnabled && zoom?.isActive != true)
             val infoTop = if (infoVisible) {
                 (raised.top + raised.size.height + maxHeight.value - FILM_INFO_HEIGHT) / 2f
             } else maxHeight.value - FILM_INFO_HEIGHT
             Column(
                 Modifier.align(Alignment.TopCenter).offset(y = infoTop.dp).fillMaxWidth()
-                    .height(FILM_INFO_HEIGHT.dp).padding(horizontal = FILM_INFO_SIDE_MARGIN.dp, vertical = 8.dp),
+                    .height(FILM_INFO_HEIGHT.dp).padding(horizontal = FILM_INFO_SIDE_MARGIN.dp, vertical = 8.dp)
+                    .then(editor.target),
                 verticalArrangement = Arrangement.Center,
             ) {
                 if (infoVisible) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("No.${number ?: "—"}", color = Gold, fontFamily = DetailSerif, fontSize = 10.sp, lineHeight = 15.sp)
+                        Text("No.${number ?: "—"}", color = Gold, style = FilmNumberStyle)
                         Spacer(Modifier.width(12.dp))
-                        Text(photo.device.orEmpty(), color = Bone.copy(alpha = .8f), fontFamily = galleryTitleFont(photo.device.orEmpty()), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val camera = editor.text.camera.orEmpty()
+                        Text(camera, color = Bone.copy(alpha = .8f), style = FilmCameraStyle.copy(fontFamily = galleryTitleFont(camera)),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Text(listOfNotNull(photo.focalLength, photo.aperture, photo.shutter,
                         photo.iso?.let { if (it.trim().startsWith("ISO", ignoreCase = true)) it else "ISO $it" }).joinToString("   ·   "),
                         color = Bone.copy(alpha = .8f), fontFamily = DetailSerif, fontSize = 10.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(listOfNotNull(photo.resolutionText, photo.fileSizeText).joinToString("  ·  "),
                         color = Bone.copy(alpha = .5f), fontFamily = DetailSerif, fontSize = 9.sp, lineHeight = 14.sp)
-                    Text(listOfNotNull(photo.dateTaken, place ?: photo.coordinateText).joinToString("  ·  "),
-                        color = Bone.copy(alpha = .5f), fontSize = 9.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(editor.text.filmDatePlace, color = Bone.copy(alpha = .5f),
+                        style = MaterialTheme.typography.bodyMedium.merge(FilmDatePlaceStyle), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 } else {
                     Spacer(Modifier.weight(1f))
                     if (showUsageHint) Text("左右滑动快切  ·  上滑加入待删除",

@@ -88,6 +88,7 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.punctum.gallery.data.PhotoRepository
 import com.punctum.gallery.model.Gallery
 import com.punctum.gallery.model.GalleryOverview
 import com.punctum.gallery.model.InvitationCardStyle
@@ -125,7 +126,7 @@ class MainActivity : ComponentActivity() {
                 val vm: GalleryViewModel = viewModel()
                 val mediaPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
-                ) { vm.refreshCurrentData() }
+                ) { vm.onMediaAccessChanged() }
                 val deleteConfirmationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartIntentSenderForResult()
                 ) { result ->
@@ -147,11 +148,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     vm.start()
                     vm.startForegroundSync()
-                    val hasImagePermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                        ContextCompat.checkSelfPermission(
-                            this@MainActivity,
-                            Manifest.permission.READ_MEDIA_IMAGES,
-                        ) == PackageManager.PERMISSION_GRANTED
+                    val hasImagePermission = PhotoRepository.hasFullMediaAccess(this@MainActivity)
                     val hasLocationPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
                         ContextCompat.checkSelfPermission(
                             this@MainActivity,
@@ -163,8 +160,8 @@ class MainActivity : ComponentActivity() {
                             Manifest.permission.WRITE_EXTERNAL_STORAGE,
                         ) == PackageManager.PERMISSION_GRANTED
                     val permissions = buildList {
-                        if (!hasImagePermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            add(Manifest.permission.READ_MEDIA_IMAGES)
+                        if (!hasImagePermission) {
+                            add(PhotoRepository.imageReadPermission)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                                 add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                             }

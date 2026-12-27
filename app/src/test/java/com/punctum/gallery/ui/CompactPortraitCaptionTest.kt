@@ -73,4 +73,26 @@ class CompactPortraitCaptionTest {
             assertEquals(ORIGINAL, detailCaptionLayout(false, 3072, height))
         }
     }
+
+    @Test fun printAndGestureNavigationKeepApprovedPortraitCoordinates() {
+        assertEquals(CaptionPlacement(1f, 0f, 0f), portraitPlacement(1440f, 144.5f, 473.5f, null))
+        assertEquals(CaptionPlacement(.375f, 0f, 0f), portraitPlacement(540f, 144.5f, 473.5f, 195f))
+    }
+
+    @Test fun threeButtonsLiftAllRowsClearOfTheSystemBarWithoutChangingTextSize() {
+        // 540 x 960 device, 720 px photo, 72 px navigation bar, 9 px gap.
+        val visible = 960f - 720f - 72f - 9f
+        val p = portraitPlacement(540f, 144.5f, 473.5f, visible)
+        assertEquals(.375f, p.scale, .0001f)
+        assertEquals(0f, p.left, .0001f)
+        assertEquals(visible, 473.5f * p.scale + p.top, .0001f)
+        assertEquals(true, 144.5f * p.scale + p.top > 0)
+    }
+
+    @Test fun wrappedLegacyAddressCanStillFitAboveThreeButtons() {
+        val p = portraitPlacement(540f, 76f, 542f, 159f)
+        assertEquals(true, p.left > 0 && p.scale < .375f)
+        assertEquals(true, 76f * p.scale + p.top > 0f)
+        assertEquals(159f, 542f * p.scale + p.top, .001f)
+    }
 }
