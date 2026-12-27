@@ -1,6 +1,10 @@
 # 更新说明怎么写
 
-## 当前维护状态 · 2026-12-24
+## 当前维护状态 · 2026-12-27
+
+Android 源码 **0.7.4 / 94**，iOS **0.5.10 / 60**。原尺寸保存和单张展示文字已验收。签名发布状态见[核验记录](../docs/RELEASE_VALIDATION_2026-12-27.md)。另见[Android 日志](android.md)和[最新交接](../SESSION_HANDOFF_2026-12-27.md)。
+
+## 历史维护状态 · 2026-12-24
 
 Android **0.7.3/93**，iOS **0.5.10/60**。本次仅 Android 更新 HDR 高光和状态栏行为。见[Android 日志](android.md)、[最新交接](../SESSION_HANDOFF_2026-12-24.md)和[发布核验](../docs/RELEASE_VALIDATION_2026-12-24.md)。
 
