@@ -94,6 +94,7 @@ internal fun GalleryScreen(
     sorting: Boolean,
     listState: LazyListState,
     onOpenSwitcher: () -> Unit,
+    onReturnToTop: () -> Unit,
     onRename: (Gallery) -> Unit,
     onToggleSort: () -> Unit,
     onSelectPhoto: (Int) -> Unit,
@@ -105,6 +106,20 @@ internal fun GalleryScreen(
     onPauseDetailImages: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val radius = remember(context) { android.view.ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat() }
+    val topTaps = remember(gallery.uri, listState) { GalleryTopTaps(scope) }
+    val latestReturn by rememberUpdatedState(onReturnToTop)
+    val latestSelect by rememberUpdatedState(onSelectPhoto)
+    val busy by rememberUpdatedState(loading || sorting)
+    fun returnToTop() {
+        if (busy) return
+        latestReturn()
+        scope.launch {
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) listState.animateScrollToItem(0)
+            else listState.scrollToItem(0)
+        }
+    }
     val sortFade = remember(gallery.uri) { Animatable(1f) }
     var previousSort by remember(gallery.uri) { mutableStateOf(gallery.sortOrder) }
     LaunchedEffect(gallery.sortOrder) {
@@ -170,18 +185,20 @@ internal fun GalleryScreen(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().pointerInput(topTaps, radius, gallery.sortOrder, loading, sorting) {
+            observeGalleryTopTaps(topTaps, radius, { !busy && listState.canScrollBackward }, ::returnToTop)
+        },
     ) {
         item(key = "header") {
             GalleryHeader(
                 gallery = gallery,
                 count = overview?.count ?: photos.size,
                 timeSpan = overview?.timeSpan.orEmpty(),
-                onOpenSwitcher = onOpenSwitcher,
-                onRename = { onRename(gallery) },
+                onOpenSwitcher = { topTaps.dispatch(onOpenSwitcher) },
+                onRename = { topTaps.dispatch { onRename(gallery) } },
                 sortingEnabled = !loading && !sorting,
-                onToggleSort = onToggleSort,
-                onDoubleTapTop = { scope.launch { listState.animateScrollToItem(0) } },
+                onToggleSort = { topTaps.dispatch(onToggleSort) },
+                onDoubleTapTop = ::returnToTop,
             )
         }
 
@@ -222,7 +239,14 @@ internal fun GalleryScreen(
                 OriginalRatioRow(
                     row = row,
                     rowStartIndex = rowStartIndex,
-                    onSelectPhoto = { if (!sorting) onSelectPhoto(it) },
+                    onSelectPhoto = { index ->
+                        val tapped = photos.getOrNull(index)?.uri
+                        topTaps.dispatch {
+                            if (!busy && tapped != null && latestPhotos.getOrNull(index)?.uri == tapped) {
+                                latestSelect(index)
+                            }
+                        }
+                    },
                     onDeletePhoto = { if (!sorting) onDeletePhoto(it) },
                     modifier = Modifier.graphicsLayer { alpha = sortFade.value },
                     onPhotoReady = { photo ->

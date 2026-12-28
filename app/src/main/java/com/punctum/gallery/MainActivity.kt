@@ -519,6 +519,7 @@ private fun PunctumApp(vm: GalleryViewModel) {
                         sorting = vm.sortingPhotos,
                         listState = listState,
                         onOpenSwitcher = ::requestHome,
+                        onReturnToTop = vm::clearGalleryReturnPosition,
                         onRename = { renameTarget = it },
                         onToggleSort = vm::togglePhotoSort,
                         onSelectPhoto = { index ->
