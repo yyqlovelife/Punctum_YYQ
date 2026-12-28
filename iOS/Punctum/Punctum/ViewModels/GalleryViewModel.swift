@@ -22,6 +22,8 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     @Published var detailIndex: Int? {
         didSet {
             guard oldValue != nil, detailIndex == nil else { return }
+            pendingDetailClose = nil
+            galleryReturnTargetID = nil
             favorites.endVisit()
             if libraryDirty { scheduleRefresh() }
         }
@@ -31,7 +33,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     @Published var galleryReadyID: String?
     @Published private(set) var detailSession = UUID()
     private var detailEntryVisibleIDs: Set<String> = []
-    private var pendingDetailClosePhotos: [PhotoItem] = []
+    private var pendingDetailClose: (() -> Void)?
     @Published private(set) var detailInitialMetadata: PhotoMetadata?
     @Published var invitationStyle: InvitationCardStyle
     @Published var permissionMessage: String?
@@ -403,17 +405,29 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         }
     }
 
-    func closeDetail(pendingPhotos: [PhotoItem], viewedID: String?, fallbackIndex: Int) {
-        guard detailVisible else { return }
+    typealias DetailDismissal = (String?, @escaping () -> Void) -> Void
+
+    func closeDetail(pendingPhotos: [PhotoItem], viewedID: String?, fallbackIndex: Int,
+                     animate: DetailDismissal? = nil) {
+        guard detailVisible, pendingDetailClose == nil else { return }
         let targetID = GalleryReturnPosition.targetID(
             ids: photos.map(\.id), viewedID: viewedID, fallbackIndex: fallbackIndex,
             excluding: Set(pendingPhotos.map(\.id))
         )
+        let session = detailSession
+        let dismiss = { [weak self] in
+            guard let self, self.detailSession == session, self.detailIndex != nil else { return }
+            self.detailVisible = false
+            let finish = { [weak self] in
+                guard let self, self.detailSession == session, self.detailIndex != nil else { return }
+                self.finishClosingDetail(pendingPhotos: pendingPhotos)
+            }
+            if let animate { animate(targetID, finish) } else { finish() }
+        }
         if let targetID,
            GalleryReturnPosition.shouldCenter(targetID, entryVisibleIDs: detailEntryVisibleIDs) {
-            pendingDetailClosePhotos = pendingPhotos
+            pendingDetailClose = dismiss
             galleryReturnTargetID = targetID
-            let session = detailSession
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(300))
                 guard let self, self.detailSession == session,
@@ -422,25 +436,15 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             }
             return
         }
-        beginDismissingDetail(pendingPhotos: pendingPhotos)
+        dismiss()
     }
 
     func finishGalleryReturnPositioning(_ targetID: String) {
         guard galleryReturnTargetID == targetID else { return }
         galleryReturnTargetID = nil
-        let pendingPhotos = pendingDetailClosePhotos
-        pendingDetailClosePhotos = []
-        beginDismissingDetail(pendingPhotos: pendingPhotos)
-    }
-
-    private func beginDismissingDetail(pendingPhotos: [PhotoItem]) {
-        detailVisible = false
-        let session = detailSession
-        Task {
-            try? await Task.sleep(for: .milliseconds(140))
-            guard detailSession == session else { return }
-            finishClosingDetail(pendingPhotos: pendingPhotos)
-        }
+        let dismiss = pendingDetailClose
+        pendingDetailClose = nil
+        dismiss?()
     }
 
     func revealDetail() { detailVisible = true }

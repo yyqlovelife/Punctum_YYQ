@@ -80,6 +80,7 @@ struct FilmStripHome: View {
                                      isActive: isActive)
                         }
                         .buttonStyle(InvitationCardButtonStyle())
+                        .background(NavigationMarker(.card(.reversalFilm, gallery.id)))
                         .accessibilityIdentifier("gallery-card-film120-\(gallery.id)")
                         .accessibilityValue(overviews[gallery.id]?.covers.first?.id ?? "")
                         .id(gallery.id)

@@ -142,7 +142,7 @@ final class LockedFontLabel: UILabel {
 
 struct InvitationCardButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        ImmediatePressButtonBody(action: configuration.trigger) { isPressed in
+        ImmediatePressButtonBody(action: configuration.trigger, activateOnRelease: true) { isPressed in
             configuration.label
                 .scaleEffect(isPressed ? 0.985 : 1)
                 .offset(y: isPressed ? 4 : 0)
@@ -151,91 +151,22 @@ struct InvitationCardButtonStyle: PrimitiveButtonStyle {
     }
 }
 
-/// A short tap must still finish the downstroke before returning and changing text.
-/// The gesture stays on a stationary, transparent area, outside both transforms.
+/// Keep the quote's larger hit area stationary while only its text moves.
 struct HomeQuoteButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        QuotePress(label: configuration.label, action: configuration.trigger)
-    }
-
-    private struct QuotePress: View {
-        let label: PrimitiveButtonStyleConfiguration.Label
-        let action: () -> Void
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var pressed = false
-        @State private var released = false
-        @State private var downstrokeComplete = false
-        @State private var generation = 0
-
-        var body: some View {
-            label
-                .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-                .offset(y: pressed && !reduceMotion ? 2 : 0)
-                .opacity(pressed ? 0.78 : 1)
-                .overlay {
-                    ImmediatePressGestureOverlay { phase in
-                        switch phase {
-                        case .began:
-                            guard !released else { return }
-                            generation += 1
-                            let token = generation
-                            downstrokeComplete = reduceMotion
-                            if reduceMotion { pressed = true; return }
-                            withAnimation(.easeOut(duration: 0.11)) {
-                                pressed = true
-                            } completion: {
-                                guard token == generation else { return }
-                                downstrokeComplete = true
-                                if released { rebound() }
-                            }
-                        case .ended:
-                            guard pressed, !released else { return }
-                            released = true
-                            if downstrokeComplete { rebound() }
-                        case .cancelled:
-                            if !released { cancel() }
-                        }
-                    }
-                    .padding(.vertical, -8)
-                }
-                .accessibilityAction { action() }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-                    cancel()
-                }
-                .onDisappear(perform: cancel)
-        }
-
-        private func rebound() {
-            let token = generation
-            withAnimation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.72)) {
-                pressed = false
-            } completion: {
-                guard token == generation else { return }
-                released = false
-                action()
-            }
-        }
-
-        private func cancel() {
-            generation += 1
-            released = false
-            pressed = false
-        }
-    }
-}
-
-struct HeaderBackButtonStyle: PrimitiveButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        ImmediatePressButtonBody(action: configuration.trigger) { isPressed in
+        ImmediatePressButtonBody(action: configuration.trigger, verticalHitSlop: 8) { pressed in
             configuration.label
-                .environment(\.immediateButtonIsPressed, isPressed)
+                .scaleEffect(pressed ? 0.97 : 1)
+                .offset(y: pressed ? 2 : 0)
+                .opacity(pressed ? 0.78 : 1)
         }
     }
 }
 
 struct IconPressButtonStyle: PrimitiveButtonStyle {
+    var activateOnRelease = false
     func makeBody(configuration: Configuration) -> some View {
-        ImmediatePressButtonBody(action: configuration.trigger) { isPressed in
+        ImmediatePressButtonBody(action: configuration.trigger, activateOnRelease: activateOnRelease) { isPressed in
             configuration.label
                 .scaleEffect(isPressed ? 0.88 : 1)
                 .offset(y: isPressed ? 2 : 0)
@@ -244,25 +175,51 @@ struct IconPressButtonStyle: PrimitiveButtonStyle {
     }
 }
 
-private struct ImmediateButtonPressedKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-extension EnvironmentValues {
-    var immediateButtonIsPressed: Bool {
-        get { self[ImmediateButtonPressedKey.self] }
-        set { self[ImmediateButtonPressedKey.self] = newValue }
+/// A tap shorter than 110 ms still gets a complete downstroke. For immediate
+/// actions (such as sorting) the action and the visual feedback are independent.
+struct PressCycle {
+    enum Step: Equatable { case idle, holding, releasing, bouncing }
+    private(set) var step = Step.idle
+    private(set) var revision = 0
+    private(set) var downComplete = false
+    mutating func begin() -> Int? {
+        guard step == .idle else { return nil }
+        revision += 1
+        step = .holding
+        downComplete = false
+        return revision
+    }
+    mutating func end() -> Bool {
+        guard step == .holding else { return false }
+        step = downComplete ? .bouncing : .releasing
+        return true
+    }
+    mutating func downFinished(_ token: Int) {
+        guard revision == token else { return }
+        downComplete = true
+        if step == .releasing { step = .bouncing }
+    }
+    mutating func finish(_ token: Int) -> Bool {
+        guard revision == token && step == .bouncing else { return false }
+        step = .idle
+        return true
+    }
+    mutating func cancel() {
+        revision += 1
+        step = .idle
     }
 }
 
 private struct ImmediatePressButtonBody<Content: View>: View {
     let action: () -> Void
+    var activateOnRelease = false
+    var verticalHitSlop: CGFloat = 0
     @ViewBuilder let content: (Bool) -> Content
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPressed = false
-    @State private var isCompletingTap = false
+    @State private var press = PressCycle()
 
     var body: some View {
         content(reduceMotion ? false : isPressed)
@@ -270,36 +227,50 @@ private struct ImmediatePressButtonBody<Content: View>: View {
             .contentShape(Rectangle())
             .overlay {
                 ImmediatePressGestureOverlay(onPhase: handleGesturePhase)
+                    .padding(.vertical, -verticalHitSlop)
                     .allowsHitTesting(isEnabled)
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-                isPressed = false
-                isCompletingTap = false
-            }
+            .accessibilityAction { if isEnabled { action() } }
+            .onChange(of: isEnabled) { _, enabled in if !enabled { reset() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in reset() }
+            .onDisappear(perform: reset)
+    }
+
+    private func reset() {
+        press.cancel()
+        isPressed = false
+    }
+
+    private func rebound() {
+        let token = press.revision
+        withAnimation(reduceMotion ? nil : PunctumMotion.release, completionCriteria: .logicallyComplete) {
+            isPressed = false
+        } completion: {
+            guard press.finish(token), isEnabled, !activateOnRelease else { return }
+            action()
+        }
     }
 
     private func handleGesturePhase(_ phase: ImmediatePressGestureOverlay.Phase) {
         switch phase {
         case .began:
-            guard isEnabled, !isCompletingTap else { return }
-            withAnimation(.easeOut(duration: 0.11)) {
+            if activateOnRelease && press.step != .idle { reset() }
+            guard isEnabled, let token = press.begin() else { return }
+            withAnimation(reduceMotion ? nil : PunctumMotion.down) {
                 isPressed = true
+            } completion: {
+                guard press.revision == token else { return }
+                press.downFinished(token)
+                if press.step == .bouncing { rebound() }
             }
-
         case .ended:
-            guard isEnabled, isPressed, !isCompletingTap else { return }
-            isCompletingTap = true
-            withAnimation(.spring(response: 0.20, dampingFraction: 0.72)) {
-                isPressed = false
-            }
-            action()
-            isCompletingTap = false
-
+            guard isEnabled, press.end() else { return }
+            if activateOnRelease { action() }
+            if press.step == .bouncing { rebound() }
         case .cancelled:
-            guard !isCompletingTap else { return }
-            withAnimation(.spring(response: 0.20, dampingFraction: 0.76)) {
-                isPressed = false
-            }
+            guard press.step == .holding else { return }
+            press.cancel()
+            withAnimation(reduceMotion ? nil : PunctumMotion.cancel) { isPressed = false }
         }
     }
 }
@@ -462,7 +433,7 @@ struct FrameButton: View {
                 .padding(.vertical, 15)
                 .overlay(Rectangle().stroke(PunctumTheme.gold.opacity(0.55), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IconPressButtonStyle())
     }
 }
 

@@ -363,7 +363,7 @@ private struct GalleryHeader: View {
             HStack {
                 Button(action: onOpenSwitcher) {
                     HStack(spacing: 8) {
-                        GalleryBackArrow()
+                        Image(systemName: "arrow.left").font(.system(size: 14, weight: .medium))
                         Text("Your Punctums")
                             .font(PunctumTheme.georgia(12, bold: true))
                             .tracking(1.2)
@@ -373,7 +373,7 @@ private struct GalleryHeader: View {
                     .padding(.trailing, 8)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(HeaderBackButtonStyle())
+                .buttonStyle(IconPressButtonStyle(activateOnRelease: true))
                 Spacer()
                 Button(action: onRename) {
                     Image(systemName: "pencil")
@@ -381,7 +381,7 @@ private struct GalleryHeader: View {
                         .foregroundStyle(PunctumTheme.muted)
                         .frame(width: 44, height: 44)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(IconPressButtonStyle(activateOnRelease: true))
                 .accessibilityLabel("重命名")
             }
 
@@ -413,7 +413,7 @@ private struct GalleryHeader: View {
                         .padding(EdgeInsets(top: 18, leading: 8, bottom: 14, trailing: 0))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(IconPressButtonStyle())
+                .buttonStyle(IconPressButtonStyle(activateOnRelease: true))
                 .disabled(!sortingEnabled)
                 .accessibilityLabel("排序 · \(gallery.sortOrder.label)")
                 .accessibilityValue(gallery.sortOrder.accessibilityDescription)
@@ -432,18 +432,6 @@ private struct GalleryHeader: View {
         .padding(.trailing, 12)
         .padding(.top, 18)
         .padding(.bottom, 16)
-    }
-}
-
-private struct GalleryBackArrow: View {
-    @Environment(\.immediateButtonIsPressed) private var isPressed
-
-    var body: some View {
-        Image(systemName: "arrow.left")
-            .font(.system(size: 14, weight: .medium))
-            .scaleEffect(isPressed ? 0.9 : 1)
-            .offset(y: isPressed ? 2 : 0)
-            .opacity(isPressed ? 0.78 : 1)
     }
 }
 
@@ -496,6 +484,7 @@ private struct OriginalRatioRow: View {
 }
 
 private struct PhotoGridCell: View {
+    @Environment(\.navigationAnchors) private var anchors
     let photo: PhotoItem
     let targetSize: CGSize
     let metadataForPhoto: (PhotoItem) async -> PhotoMetadata
@@ -511,6 +500,7 @@ private struct PhotoGridCell: View {
                 grid: true
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .opacity(anchors?.hiddenThumbnail == photo.id ? 0 : 1)
             GridPressCatcher(
                 photoID: photo.id,
                 onTouchDown: {
@@ -538,6 +528,7 @@ private struct PhotoGridCell: View {
 }
 
 private struct GridPressCatcher: UIViewRepresentable {
+    @Environment(\.navigationAnchors) private var anchors
     let photoID: String
     var onTouchDown: () -> Void
     var onTap: () -> Void
@@ -554,6 +545,7 @@ private struct GridPressCatcher: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: GridPressView, context: Context) {
+        context.coordinator.track(uiView, id: photoID, anchors: anchors)
         uiView.onTouchDown = onTouchDown
         uiView.onTap = onTap
         uiView.accessibilityIdentifier = "photo-grid-touch-\(photoID)"
@@ -562,9 +554,23 @@ private struct GridPressCatcher: UIViewRepresentable {
         context.coordinator.view = uiView
     }
 
+    static func dismantleUIView(_ view: GridPressView, coordinator: Coordinator) {
+        coordinator.track(view, id: nil, anchors: nil)
+    }
+
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onCommit: () -> Void = {}
         weak var view: GridPressView?
+        weak var anchors: NavigationAnchors?
+        var trackedID: String?
+        @MainActor func track(_ view: GridPressView, id: String?, anchors: NavigationAnchors?) {
+            if trackedID != id || self.anchors !== anchors {
+                if let trackedID { self.anchors?.detach(view, from: .grid(trackedID)) }
+                self.anchors = anchors
+                trackedID = id
+            }
+            if let id { anchors?.attach(view, to: .grid(id)) }
+        }
         private var ignoreTap = false
         private var committed = false
         private var tap: UITapGestureRecognizer!

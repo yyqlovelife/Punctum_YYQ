@@ -7,9 +7,39 @@ struct RootView: View {
     @State private var renameTarget: PunctumGallery?
     @State private var renameText = ""
     @State private var scrolledGalleryID: String?
+    @State private var anchors = NavigationAnchors()
+    @State private var cardOrigin: CGRect?
+    @State private var galleryProgress: CGFloat = 0
+    @State private var changingGallery = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var showingHome: Bool { model.showSwitcher || model.currentGallery == nil || model.galleryReadyID != model.currentGalleryID }
-    private var gridActive: Bool { !showingHome && model.detailIndex == nil && scenePhase == .active }
+    private var gridActive: Bool {
+        !showingHome && scenePhase == .active &&
+            (model.detailIndex == nil || model.galleryReturnTargetID != nil || !model.detailVisible)
+    }
+
+    private func selectGallery(_ id: String) {
+        guard showingHome, !changingGallery else { return }
+        cardOrigin = anchors.frame(.card(model.invitationStyle, id))
+        model.selectGallery(id)
+    }
+
+    private func showHome() {
+        guard !changingGallery, let id = model.currentGalleryID else { return }
+        cardOrigin = anchors.frame(.card(model.invitationStyle, id)) ?? cardOrigin
+        changeGallery(entering: false)
+    }
+
+    private func changeGallery(entering: Bool) {
+        let id = model.currentGalleryID
+        changingGallery = true
+        withAnimation(reduceMotion ? nil : PunctumMotion.gallery, completionCriteria: .removed) {
+            galleryProgress = entering ? 1 : 0
+        } completion: {
+            changingGallery = false
+            if !entering, model.currentGalleryID == id { model.openSwitcher() }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -17,33 +47,6 @@ struct RootView: View {
 
             if model.galleries.isEmpty {
                 EmptyScreen(onAdd: model.requestAlbumPicker)
-            }
-            if let gallery = model.currentGallery {
-                GalleryScreen(
-                    gallery: gallery,
-                    photos: model.photos,
-                    overview: model.overviews[gallery.id],
-                    isLoading: model.isLoading,
-                    onOpenSwitcher: model.openSwitcher,
-                    onRename: { beginRename(gallery) },
-                    sortingEnabled: !model.isLoading && !model.isSortingPhotos,
-                    onToggleSort: model.togglePhotoSort,
-                    onSelectPhoto: { photo, metadata, visibleIDs in
-                        model.openDetail(photoID: photo.id, in: gallery.id, metadata: metadata, entryVisibleIDs: visibleIDs)
-                    },
-                    onDeletePhoto: model.deletePhoto,
-                    returnTargetID: model.galleryReturnTargetID,
-                    onReturnPositioned: model.finishGalleryReturnPositioning,
-                    onLoadMore: model.loadMorePhotos,
-                    onScrollStateChange: { scrolledGalleryID = $0 },
-                    prefetchEnabled: gridActive
-                )
-                .environment(\.thumbnailRequestsActive, gridActive)
-                .id(gallery.id)
-                .opacity(showingHome ? 0 : 1)
-                .offset(y: reduceMotion || !showingHome ? 0 : 8)
-                .allowsHitTesting(!showingHome && model.detailIndex == nil)
-                .accessibilityHidden(showingHome)
             }
             if !model.galleries.isEmpty {
                 SwitcherScreen(
@@ -53,16 +56,47 @@ struct RootView: View {
                     onShuffleSubtitle: model.shuffleHomeSubtitle,
                     invitationStyle: model.invitationStyle,
                     scrollToGalleryID: $model.pendingHomeScrollID,
-                    onSelect: model.selectGallery,
+                    onSelect: selectGallery,
                     onAdd: model.requestAlbumPicker,
                     onToggleStyle: model.toggleInvitationStyle,
                     onMove: model.moveGallery,
                     onDelete: model.removeGallery
                 )
                 .environment(\.thumbnailRequestsActive, showingHome && scenePhase == .active)
-                .opacity(showingHome ? 1 : 0)
-                .allowsHitTesting(showingHome && model.detailIndex == nil)
+                // Retain the card's exact scroll position but keep the obscured
+                // home screen out of the accessibility tree after the expansion.
+                .opacity(showingHome || changingGallery ? 1 : 0)
+                .allowsHitTesting(showingHome && !changingGallery && model.detailIndex == nil)
                 .accessibilityHidden(!showingHome)
+            }
+
+            if let gallery = model.currentGallery {
+                GalleryFlight(card: cardOrigin, progress: galleryProgress) {
+                    GalleryScreen(
+                        gallery: gallery,
+                        photos: model.photos,
+                        overview: model.overviews[gallery.id],
+                        isLoading: model.isLoading,
+                        onOpenSwitcher: showHome,
+                        onRename: { beginRename(gallery) },
+                        sortingEnabled: !model.isLoading && !model.isSortingPhotos,
+                        onToggleSort: model.togglePhotoSort,
+                        onSelectPhoto: { photo, metadata, visibleIDs in
+                            guard !showingHome, !changingGallery else { return }
+                            model.openDetail(photoID: photo.id, in: gallery.id, metadata: metadata, entryVisibleIDs: visibleIDs)
+                        },
+                        onDeletePhoto: model.deletePhoto,
+                        returnTargetID: model.galleryReturnTargetID,
+                        onReturnPositioned: model.finishGalleryReturnPositioning,
+                        onLoadMore: model.loadMorePhotos,
+                        onScrollStateChange: { scrolledGalleryID = $0 },
+                        prefetchEnabled: gridActive
+                    )
+                    .environment(\.thumbnailRequestsActive, gridActive)
+                    .id(gallery.id)
+                }
+                .allowsHitTesting(!showingHome && !changingGallery && model.detailIndex == nil)
+                .accessibilityHidden(showingHome || model.detailIndex != nil)
             }
 
             if !model.showSwitcher, model.currentGallery != nil, model.galleryReadyID != model.currentGalleryID {
@@ -71,25 +105,9 @@ struct RootView: View {
             }
 
             if let detailIndex = model.detailIndex, !model.photos.isEmpty {
-                DetailScreen(
-                    photos: model.photos,
-                    startIndex: detailIndex,
-                    initialMetadata: model.detailInitialMetadata,
-                    currentGalleryID: model.currentGalleryID ?? "",
-                    onClose: model.closeDetail,
-                    onMoveInLibrary: model.movePhotoInLibrary,
-                    onCommitMove: model.commitMovedPhoto,
-                    hasMorePhotos: !model.galleryFetchExhausted,
-                    onLoadMore: model.loadMorePhotos,
-                    onCommitComparisonDelete: model.commitComparisonDeletion
-                )
-                .environmentObject(model.favorites)
-                .id(model.detailSession)
-                .opacity(model.detailVisible ? 1 : 0)
-                .allowsHitTesting(model.detailVisible)
-                .animation(.easeOut(duration: model.detailVisible ? 0.18 : 0.14), value: model.detailVisible)
-                .task { await Task.yield(); model.revealDetail() }
-                .zIndex(20)
+                PhotoNavigation(anchors: anchors, index: detailIndex)
+                    .id(model.detailSession)
+                    .zIndex(20)
             }
 
             if model.showAlbumPicker {
@@ -97,10 +115,20 @@ struct RootView: View {
                     .zIndex(30)
             }
         }
+        .environment(\.navigationAnchors, anchors)
+        .onChange(of: showingHome, initial: true) { previous, home in
+            if home {
+                galleryProgress = 0
+                changingGallery = false
+            } else if previous {
+                changeGallery(entering: true)
+            } else {
+                galleryProgress = 1
+            }
+        }
         // Keep one owner from the first detail frame through the last exit frame.
         .statusBarHidden(GalleryStatusBar.hidden(home: showingHome, detail: model.detailIndex != nil,
                                                galleryID: model.currentGalleryID, scrolledID: scrolledGalleryID))
-        .animation(.easeOut(duration: showingHome ? 0.16 : 0.18), value: showingHome)
         .sheet(isPresented: $model.showAlbumPicker) {
             AlbumPickerView(
                 existingIDs: Set(model.galleries.map(\.id)),

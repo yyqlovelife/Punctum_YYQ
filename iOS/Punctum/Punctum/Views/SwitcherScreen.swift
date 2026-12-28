@@ -35,7 +35,7 @@ struct SwitcherScreen: View {
                             "rectangle.3.group",
                             size: CGSize(width: 24, height: 18),
                             label: "切换邀请卡风格",
-                            action: onToggleStyle
+                            immediate: true, action: onToggleStyle
                         )
                         headerIconButton(
                             "line.3.horizontal.decrease",
@@ -167,6 +167,7 @@ struct SwitcherScreen: View {
         _ systemName: String,
         size: CGSize,
         label: String,
+        immediate: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -177,7 +178,7 @@ struct SwitcherScreen: View {
                 .frame(height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(IconPressButtonStyle())
+        .buttonStyle(IconPressButtonStyle(activateOnRelease: immediate))
         .accessibilityLabel(label)
     }
 }
@@ -539,6 +540,7 @@ private struct PostcardInvitationCard: View {
             .clipped()
         }
         .buttonStyle(InvitationCardButtonStyle())
+        .background(NavigationMarker(.card(.postcard, overview.gallery.id)))
         .accessibilityIdentifier("gallery-card-\(overview.gallery.id)")
         .accessibilityValue(overview.covers.first?.id ?? "")
     }
@@ -769,6 +771,7 @@ private struct TicketInvitationCard: View {
             .frame(height: 116)
         }
         .buttonStyle(InvitationCardButtonStyle())
+        .background(NavigationMarker(.card(.ticket, overview.gallery.id)))
         .accessibilityIdentifier("gallery-card-\(overview.gallery.id)")
         .accessibilityValue(overview.covers.first?.id ?? "")
     }

@@ -83,6 +83,7 @@ struct AlbumPickerView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
+                        .buttonStyle(IconPressButtonStyle())
                         .font(PunctumTheme.serifSC(15))
                         .foregroundStyle(PunctumTheme.muted)
                 }
@@ -92,6 +93,7 @@ struct AlbumPickerView: View {
                             let chosen = (albums ?? []).filter { selectedIDs.contains($0.id) && !existingIDs.contains($0.id) }
                             onConfirm(chosen)
                         }
+                        .buttonStyle(IconPressButtonStyle())
                         .font(PunctumTheme.serifSC(15))
                         .foregroundStyle(confirmEnabled ? PunctumTheme.gold : PunctumTheme.muted)
                         .disabled(!confirmEnabled)
@@ -118,30 +120,31 @@ private struct AlbumPickerRow: View {
     private var isDisabled: Bool { alreadyAdded || disabled }
 
     var body: some View {
-        HStack(spacing: 12) {
-            if showsCheckbox {
-                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(checked ? PunctumTheme.gold.opacity(alreadyAdded ? 0.38 : 1) : PunctumTheme.muted)
-                    .frame(width: 28)
+        Button(action: onToggle) {
+            HStack(spacing: 12) {
+                if showsCheckbox {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(checked ? PunctumTheme.gold.opacity(alreadyAdded ? 0.38 : 1) : PunctumTheme.muted)
+                        .frame(width: 28)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(album.title)
+                        .font(PunctumTheme.galleryListName(album.title, size: 15))
+                        .foregroundStyle(isDisabled ? PunctumTheme.muted : PunctumTheme.bone)
+                        .lineLimit(1)
+                    mixedCaption(statusText ?? (alreadyAdded ? "已添加" : "\(album.count) 项"))
+                        .foregroundStyle(PunctumTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(album.title)
-                    .font(PunctumTheme.galleryListName(album.title, size: 15))
-                    .foregroundStyle(isDisabled ? PunctumTheme.muted : PunctumTheme.bone)
-                    .lineLimit(1)
-                mixedCaption(statusText ?? (alreadyAdded ? "已添加" : "\(album.count) 项"))
-                    .foregroundStyle(PunctumTheme.muted)
-                    .lineLimit(1)
-            }
-            Spacer()
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if !isDisabled { onToggle() }
-        }
+        .buttonStyle(InvitationCardButtonStyle())
+        .disabled(isDisabled)
     }
 
     private func mixedCaption(_ string: String) -> Text {

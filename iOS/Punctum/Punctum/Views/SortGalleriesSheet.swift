@@ -14,6 +14,7 @@ struct SortGalleriesSheet: View {
                 Text("调整图集画廊").font(PunctumTheme.serifSC(20, weight: .medium))
                 Spacer()
                 Button("完成", action: dismiss.callAsFunction)
+                    .buttonStyle(IconPressButtonStyle())
             }.padding(.horizontal, 20).padding(.top, 24)
             GalleryReorderList(galleries: galleries, onMove: onMove, onDelete: onDelete)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -21,6 +22,7 @@ struct SortGalleriesSheet: View {
                 Label("添加图集画廊", systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }
+            .buttonStyle(InvitationCardButtonStyle())
         }
         .foregroundStyle(PunctumTheme.bone)
         .tint(PunctumTheme.gold)
@@ -84,6 +86,7 @@ private struct GalleryReorderList: UIViewRepresentable {
                               let index = self.parent.galleries.firstIndex(where: { $0.id == gallery.id }) else { return }
                         self.parent.onDelete(index)
                     } label: { Image(systemName: "trash").frame(width: 44, height: 44) }
+                    .buttonStyle(IconPressButtonStyle(activateOnRelease: true))
                 }.foregroundStyle(PunctumTheme.bone)
             }.margins(.horizontal, 20).margins(.vertical, 0)
             cell.isAccessibilityElement = true

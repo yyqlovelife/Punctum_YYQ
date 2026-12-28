@@ -4,8 +4,10 @@ import UIKit
 
 struct DetailScreen: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.navigationAnchors) private var anchors
+    private let flight: PhotoFlight
     private var highlightsEnabled: Bool {
-        scenePhase == .active && !closing && !moving && !showMovePicker &&
+        scenePhase == .active && !flight.moving && !closing && !moving && !showMovePicker &&
         !showComparisonPicker && comparisonSession == nil && !livePlaybackActive
     }
 
@@ -61,8 +63,10 @@ struct DetailScreen: View {
         onCommitMove: @escaping (PhotoItem, AlbumOption) -> Void,
         hasMorePhotos: Bool = false,
         onLoadMore: @escaping () -> Void = {},
-        onCommitComparisonDelete: @escaping (PhotoItem) -> Void = { _ in }
+        onCommitComparisonDelete: @escaping (PhotoItem) -> Void = { _ in },
+        flight: PhotoFlight = PhotoFlight()
     ) {
+        self.flight = flight
         self.photos = photos
         self.startIndex = startIndex
         self.initialMetadata = initialMetadata
@@ -126,7 +130,9 @@ struct DetailScreen: View {
                 height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
             )
             ZStack {
-                PunctumTheme.ink.ignoresSafeArea()
+                Color.black.ignoresSafeArea()
+                    .opacity(flight.backdropOpacity)
+                    .transaction { if flight.solidEntry { $0.animation = nil } }
 
                 if let replacement = presentedDeleteReplacement {
                     StaticDeletionPage(
@@ -176,7 +182,10 @@ struct DetailScreen: View {
                             }
                         )
                         .equatable()
+                        .background { if !flight.moving { Color.black } }
+                        .environment(\.navigationAnchors, anchors)
                     }
+                    .modifier(flight)
                     .opacity(!nativeDeletionEnabled && (deletionCard != nil || deletionSettling) ? 0 : 1)
                     .allowsHitTesting(nativeDeletionEnabled || (deletionCard == nil && !deletionSettling))
                     .accessibilityHidden(deletionCard != nil || deletionSettling)
@@ -227,6 +236,7 @@ struct DetailScreen: View {
 
                 if let centerMessage {
                     ToastView(message: centerMessage, fontSize: 11)
+                        .opacity(flight.progress)
                         .transition(.opacity)
                 }
 
@@ -240,6 +250,7 @@ struct DetailScreen: View {
                         onMove: { showMovePicker = true },
                         onCompare: beginComparison
                     )
+                    .opacity(flight.progress)
                     .padding(.top, geometry.safeAreaInsets.top)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .transition(.opacity)
@@ -348,7 +359,6 @@ struct DetailScreen: View {
                                                  set: { if !$0 { comparisonError = nil } })) {
             Button("好", role: .cancel) { comparisonError = nil }
         } message: { Text(comparisonError ?? "") }
-        .background(PunctumTheme.ink)
     }
 
     private var pagination: DetailPagination {
@@ -648,7 +658,7 @@ private struct DetailControl<Icon: View>: View {
                 .frame(width: 56, height: 56)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(IconPressButtonStyle())
+        .buttonStyle(IconPressButtonStyle(activateOnRelease: id == "favorite"))
         .accessibilityLabel(label)
         .accessibilityIdentifier("detail-\(id)")
     }
@@ -783,6 +793,7 @@ private struct StaticDeletionPage: View, Equatable {
             livePlaybackActive: .constant(false), pagingEnabled: false,
             isSelected: false, initialMetadata: card.metadata, interactionLocked: true
         )
+        .background(Color.black)
     }
 }
 
@@ -929,7 +940,6 @@ private struct DetailPage: View {
         } action: { offset in
             if pagingEnabled { position.offset = offset }
         }
-        .background(PunctumTheme.ink)
         .task(id: "\(photo.id)-\(isSelected)") {
             guard pagingEnabled && isSelected else { return }
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
@@ -1115,6 +1125,10 @@ private struct DetailPhotoFrame: View {
             }
         }
         .frame(width: layout.imageSize.width, height: imageHeight)
+        .background {
+            // Never let the pre-mounted deletion replacement claim a live page.
+            if highlights != nil { NavigationMarker(.detail(photo.id)) }
+        }
         .scaleEffect(zoomScale, anchor: zoomAnchor)
         .offset(zoomOffset)
         .background {
