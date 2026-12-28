@@ -19,7 +19,13 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     @Published var currentGalleryID: String?
     @Published var showSwitcher = false
     @Published var showAlbumPicker = false
-    @Published var detailIndex: Int?
+    @Published var detailIndex: Int? {
+        didSet {
+            guard oldValue != nil, detailIndex == nil else { return }
+            favorites.endVisit()
+            if libraryDirty { scheduleRefresh() }
+        }
+    }
     @Published var detailVisible = false
     @Published private(set) var galleryReturnTargetID: String?
     @Published var galleryReadyID: String?
@@ -33,10 +39,17 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     @Published var pendingDeletionRequest: PendingPhotoDeletion?
     @Published var pendingHomeScrollID: String?
 
-    let homeSubtitle: String
+    @Published private(set) var homeSubtitle: String
+
+    func shuffleHomeSubtitle() {
+        if let next = Self.homeSubtitles.filter({ $0 != homeSubtitle }).randomElement() {
+            homeSubtitle = next
+        }
+    }
 
     private let store: GalleryStore
     private let library: PhotoLibraryService
+    let favorites: PhotoFavorites
     private let imageCache: GalleryImageCache
     private var overviewSnapshots: [String: GalleryOverviewSnapshot]
     private var snapshotSaveTask: Task<Void, Never>?
@@ -45,6 +58,11 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     private var deleteTombstones = PhotoDeletionTombstones()
     private var hiddenAssetIDs: [String: Set<String>]
     private var overviewTasks: [String: Task<Void, Never>] = [:]
+    private var changeToken: PHPersistentChangeToken?
+    private var libraryDirty = false
+    private var resumeInterruptedWork = false
+    private var resumeTask: Task<Void, Never>?
+    private var tombstoneCleanupTask: Task<Void, Never>?
     private var refreshGeneration = 0
     private var allRefreshTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -53,7 +71,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     private var visibleGalleryRefreshRequested = false
     private var visibleGalleryRefreshGeneration = 0
     private var lastKnownAuthorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    private var galleryLoadGeneration = 0
+    private var unavailableGalleryIDs = Set<String>()
     private var galleryFetchNextIndex = 0
     @Published private(set) var galleryFetchExhausted = true
     private var isLoadingMorePhotos = false
@@ -62,6 +80,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
 
     private static let deleteTombstoneDuration: TimeInterval = 120
     private static let galleryPageCount = 80
+    private var screenPixels: CGFloat { UIScreen.main.bounds.width * UIScreen.main.scale }
 
     var currentGallery: PunctumGallery? {
         guard let currentGalleryID else { return nil }
@@ -80,6 +99,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     ) {
         self.store = store
         self.library = library
+        self.favorites = PhotoFavorites(read: library.favoriteValue, write: library.setFavorite)
         self.imageCache = imageCache
         self.galleries = store.loadGalleries()
         self.overviewSnapshots = store.loadOverviewSnapshots()
@@ -213,12 +233,36 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
 
     func selectGallery(_ id: String) {
         dismissPhotoSortHint()
+        guard library.authorizationStatus == .authorized || library.authorizationStatus == .limited else {
+            permissionMessage = "请在系统设置中允许观止访问照片"
+            return
+        }
+        if unavailableGalleryIDs.contains(id), library.collection(localIdentifier: id) == nil {
+            if library.authorizationStatus == .limited {
+                permissionMessage = "请允许观止完全访问照片，再打开这个图集"
+            } else {
+                transientMessage = "暂时无法读取这个图集"
+            }
+            return
+        }
         cancelVisibleGalleryRefresh()
         guard let gallery = galleries.first(where: { $0.id == id }) else { return }
         isSortingPhotos = false
         gallerySelectionTask?.cancel()
         library.unpinCaptureOrder()
+        library.pauseIndexing(except: id)
+        for key in Array(overviewTasks.keys) where key != id {
+            overviewTasks.removeValue(forKey: key)?.cancel()
+        }
+        coverBuildTasks.values.forEach { $0.cancel() }
+        coverBuildTasks.removeAll()
         let switching = currentGalleryID != id
+        Task { await CaptureDateIndex.shared.prioritizeThumbnails() }
+        // The covers are the first four photos only for capture order. Start
+        // local work during the transition, never block navigation on a bitmap.
+        if switching, gallery.sortOrder == .capture, let covers = overviews[id]?.covers, !covers.isEmpty {
+            GalleryThumbnails.shared.prime(covers, pixelWidth: screenPixels)
+        }
         currentGalleryID = id
         showSwitcher = false
         galleryReadyID = id
@@ -228,14 +272,18 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             isLoading = true
         }
         gallerySelectionTask = Task { [weak self] in
-            // Let the pressed card release and the gallery loading state render first.
-            try? await Task.sleep(for: .milliseconds(20))
             guard let self, !Task.isCancelled else { return }
-            await self.library.pinCaptureOrderAsync(for: gallery)
-            guard !Task.isCancelled, self.currentGalleryID == id, !self.showSwitcher else { return }
+            async let checkpoint: Void = self.primeChangeToken()
+            guard !Task.isCancelled, let update = await self.prepareVisit(for: gallery),
+                  !Task.isCancelled, self.currentGalleryID == id, !self.showSwitcher else { return }
             self.gallerySelectionTask = nil
-            self.loadCurrentGallery()
+            if self.detailIndex != nil || self.pendingDeletionRequest != nil || self.isDeletingPhotos {
+                self.requestVisibleGalleryRefresh()
+                return
+            }
+            self.install(update, for: gallery, entering: true)
             self.refreshVisibleGalleryIfNeeded()
+            await checkpoint
         }
     }
 
@@ -246,6 +294,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         gallerySelectionTask?.cancel()
         gallerySelectionTask = nil
         library.unpinCaptureOrder()
+        GalleryThumbnails.shared.stopPreheating()
         detailIndex = nil
         showSwitcher = true
         refreshAll()
@@ -264,15 +313,14 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         gallerySelectionTask?.cancel()
         isSortingPhotos = true
         gallerySelectionTask = Task { [weak self] in
-            guard let self else { return }
-            await library.pinCaptureOrderAsync(for: gallery)
-            guard !Task.isCancelled, currentGalleryID == gallery.id, !showSwitcher,
+            guard let self, let update = await prepareVisit(for: gallery),
+                  !Task.isCancelled, currentGalleryID == gallery.id, !showSwitcher,
                   let index = galleries.firstIndex(where: { $0.id == gallery.id }) else { return }
             galleries[index].sortOrder = gallery.sortOrder
             persistGalleries()
             galleryReturnTargetID = nil
             gallerySelectionTask = nil
-            loadCurrentGallery()
+            install(update, for: gallery, entering: true)
             isSortingPhotos = false
             refreshVisibleGalleryIfNeeded()
         }
@@ -302,13 +350,15 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     func removeGallery(at index: Int) {
         guard galleries.indices.contains(index) else { return }
         let removed = galleries.remove(at: index)
+        unavailableGalleryIDs.remove(removed.id)
         coverBuildTasks.removeValue(forKey: removed.id)?.cancel()
         expectedCoverIDs.removeValue(forKey: removed.id)
         overviewSnapshots.removeValue(forKey: removed.id)
         overviews.removeValue(forKey: removed.id)
         if currentGalleryID == removed.id {
+            cancelVisibleGalleryRefresh()
             isSortingPhotos = false
-        gallerySelectionTask?.cancel()
+            gallerySelectionTask?.cancel()
             gallerySelectionTask = nil
             library.unpinCaptureOrder()
             currentGalleryID = nil
@@ -421,17 +471,18 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         isDeletingPhotos = true
         refreshTask?.cancel()
         refreshGeneration += 1
-        overviewTasks.values.forEach { $0.cancel() }
-        coverBuildTasks.values.forEach { $0.cancel() }
-        coverBuildTasks.removeAll()
+        allRefreshTask?.cancel()
+        cancelOverviewWork()
         pendingDeletionRequest = nil
         Task {
             do {
                 defer {
                     isDeletingPhotos = false
-                    scheduleRefresh()
+                    refreshVisibleGalleryIfNeeded()
+                    if isApplicationActive { scheduleRefresh() }
                 }
                 try await library.delete(request.photos)
+                markLibraryChanged()
                 markDeleting(request.photos)
                 let ids = Set(request.photos.map(\.id))
                 var transaction = Transaction(); transaction.disablesAnimations = true
@@ -444,12 +495,13 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
                     photosError.code != PHPhotosError.userCancelled.rawValue {
                     transientMessage = error.localizedDescription
                 }
-                loadCurrentGallery()
+                requestVisibleGalleryRefresh()
             }
         }
     }
 
     func commitComparisonDeletion(_ photo: PhotoItem) {
+        markLibraryChanged()
         markDeleting([photo])
         var transaction = Transaction(); transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -458,7 +510,6 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             else if let detailIndex { self.detailIndex = min(detailIndex, photos.count - 1) }
         }
         updateCurrentOverview()
-        for gallery in galleries where gallery.id != currentGalleryID { refreshOverview(for: gallery) }
     }
 
     func deletePhoto(_ photo: PhotoItem) {
@@ -502,49 +553,88 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
                 self.detailIndex = min(detailIndex, photos.count - 1)
             }
         }
+        markLibraryChanged()
         updateCurrentOverview()
-        if let destGallery = galleries.first(where: { $0.id == destination.id }) {
-            refreshOverview(for: destGallery)
-        }
     }
 
     func refreshAll() {
         guard isApplicationActive, !isDeletingPhotos else { return }
         guard library.authorizationStatus == .authorized || library.authorizationStatus == .limited else { return }
+        refreshTask?.cancel()
+        refreshTask = nil
         refreshGeneration += 1
         let generation = refreshGeneration
         allRefreshTask?.cancel()
         pruneExpiredTombstones()
-        if currentGallery != nil, !showSwitcher, gallerySelectionTask == nil {
-            requestVisibleGalleryRefresh()
-        }
-        let candidates = galleries
+        let changed = libraryDirty
+        libraryDirty = false
+        resumeInterruptedWork = false
+        let visible = showSwitcher ? nil : currentGallery
+        let requested = visible.map { [$0] } ?? galleries
+        let pending = visible == nil && library.authorizationStatus == .authorized
+            ? store.unresolvedGalleryIDs : []
+        // Changes in another app may have been made without an observer callback.
+        // Always validate an affected visible visit, including custom album order.
+        if changed { requestVisibleGalleryRefresh() }
+        guard !requested.isEmpty || !pending.isEmpty else { return }
         allRefreshTask = Task { [weak self] in
             guard let self else { return }
+            defer { if refreshGeneration == generation { allRefreshTask = nil } }
+            if changed || changeToken == nil {
+                let checkpoint = await PhotoLibraryService.changeCheckpoint(since: nil)
+                guard !Task.isCancelled, generation == refreshGeneration else { return }
+                changeToken = checkpoint.token
+            }
             await CaptureDateIndex.shared.loadIfNeeded()
-            let validIDs = await Task.detached(priority: .utility) {
-                Set(candidates.compactMap { gallery in
-                    PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [gallery.id], options: nil).firstObject == nil
-                        ? nil : gallery.id
-                })
+            let resolved = await Task.detached(priority: .utility) {
+                let legacy = Set(pending)
+                let collections = PHAssetCollection.fetchAssetCollections(
+                    withLocalIdentifiers: requested.map(\.id) + pending, options: nil)
+                var ids = Set<String>()
+                var names = [String: String]()
+                collections.enumerateObjects { item, _, _ in
+                    ids.insert(item.localIdentifier)
+                    if legacy.contains(item.localIdentifier) {
+                        names[item.localIdentifier] = item.localizedTitle ?? "未命名图集"
+                    }
+                }
+                return (ids: ids, names: names)
             }.value
             guard !Task.isCancelled, generation == refreshGeneration else { return }
-            let candidateIDs = Set(candidates.map(\.id))
-            let valid = galleries.filter { !candidateIDs.contains($0.id) || validIDs.contains($0.id) }
-            if valid != galleries {
-                galleries = valid
-                persistGalleries()
+            // A PhotoKit fetch describes current visibility, never membership of the
+            // user's chosen list. Limited access and library startup can return zero.
+            let requestedIDs = Set(requested.map(\.id))
+            unavailableGalleryIDs.subtract(requestedIDs)
+            unavailableGalleryIDs.formUnion(requestedIDs.subtracting(resolved.ids))
+            for id in requestedIDs.subtracting(resolved.ids) {
+                overviews.removeValue(forKey: id)
+                overviewTasks.removeValue(forKey: id)?.cancel()
+                coverBuildTasks.removeValue(forKey: id)?.cancel()
             }
-            for gallery in galleries {
-                guard !Task.isCancelled, generation == refreshGeneration, !isDeletingPhotos else { return }
-                if overviews[gallery.id]?.postcardCoverPath == nil
-                    || overviews[gallery.id]?.ticketCoverPath == nil {
-                    refreshOverview(for: gallery)
+            if !resolved.names.isEmpty, library.authorizationStatus == .authorized {
+                let existing = Set(galleries.map(\.id))
+                let restored = store.unresolvedGalleryIDs.compactMap { id -> PunctumGallery? in
+                    guard !existing.contains(id), let name = resolved.names[id] else { return nil }
+                    return PunctumGallery(id: id, displayName: name)
                 }
-                await library.prepareCaptureOrder(for: gallery)
+                if !restored.isEmpty {
+                    galleries.append(contentsOf: restored)
+                    persistGalleries()
+                }
+            }
+            for gallery in galleries where resolved.ids.contains(gallery.id) {
                 guard !Task.isCancelled, generation == refreshGeneration, !isDeletingPhotos else { return }
-                refreshOverview(for: gallery)
-                if currentGalleryID == gallery.id, !showSwitcher, gallerySelectionTask == nil, detailIndex == nil,
+                // Once a list is open, defer work for other cards until opening home.
+                if !showSwitcher, let currentGalleryID, currentGalleryID != gallery.id { continue }
+                let needsPreview = overviews[gallery.id] == nil || changed
+                // Entering an album already prepares a fresh overview from
+                // the visit. Do not start another fetch of the same library.
+                let entering = gallerySelectionTask != nil && currentGalleryID == gallery.id
+                if needsPreview, !entering, overviewTasks[gallery.id] == nil { refreshOverview(for: gallery) }
+                let rebuilt = await library.prepareCaptureOrder(for: gallery)
+                guard !Task.isCancelled, generation == refreshGeneration, !isDeletingPhotos else { return }
+                if rebuilt || !needsPreview { refreshOverview(for: gallery) }
+                if rebuilt, currentGalleryID == gallery.id, !showSwitcher,
                    currentGallery?.sortOrder != .sync {
                     requestVisibleGalleryRefresh()
                 }
@@ -553,30 +643,89 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         }
     }
 
+    private func primeChangeToken() async {
+        guard changeToken == nil, library.authorizationStatus == .authorized else { return }
+        let checkpoint = await PhotoLibraryService.changeCheckpoint(since: nil)
+        if !Task.isCancelled, changeToken == nil { changeToken = checkpoint.token }
+    }
+
     func appDidEnterBackground() {
         isApplicationActive = false
+        resumeTask?.cancel()
+        resumeTask = nil
         refreshTask?.cancel()
+        resumeInterruptedWork = resumeInterruptedWork || allRefreshTask != nil ||
+            !overviewTasks.isEmpty || !coverBuildTasks.isEmpty
         allRefreshTask?.cancel()
+        allRefreshTask = nil
+        library.pauseIndexing()
+        if visibleGalleryRefreshTask != nil {
+            cancelVisibleGalleryRefresh()
+            visibleGalleryRefreshRequested = true
+        }
+        cancelOverviewWork()
+        GalleryThumbnails.shared.stopPreheating()
+    }
+
+    private func cancelOverviewWork() {
+        overviewTasks.values.forEach { $0.cancel() }
+        overviewTasks.removeAll()
+        coverBuildTasks.values.forEach { $0.cancel() }
+        coverBuildTasks.removeAll()
     }
 
     func appDidBecomeActive() {
         isApplicationActive = true
-        // Missed Photos notifications affect every order, including deletion.
-        // Keep the visible snapshot until the fresh asynchronous fetch is ready.
-        library.invalidateCaptureOrder()
-        requestVisibleGalleryRefresh()
-        let status = library.authorizationStatus
-        guard status != lastKnownAuthorization else { return }
-        lastKnownAuthorization = status
-        scheduleRefresh()
+        resumeTask?.cancel()
+        resumeTask = Task { [weak self] in
+            // Scene activation, Photos notifications and system dialogs can arrive
+            // together. Let the first interactive frames use the current visit.
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let self, !Task.isCancelled, isApplicationActive else { return }
+            let status = library.authorizationStatus
+            let authorizationChanged = status != lastKnownAuthorization
+            lastKnownAuthorization = status
+            if authorizationChanged && status != .authorized {
+                cancelOverviewWork()
+                overviews.removeAll()
+            }
+            guard status == .authorized || status == .limited else {
+                changeToken = nil
+                resumeTask = nil
+                return
+            }
+            let checkpoint = await PhotoLibraryService.changeCheckpoint(since: changeToken)
+            guard !Task.isCancelled, isApplicationActive else { return }
+            changeToken = checkpoint.token
+            resumeTask = nil
+            if checkpoint.needsRefresh || authorizationChanged || status == .limited || libraryDirty {
+                markLibraryChanged()
+            } else {
+                refreshVisibleGalleryIfNeeded()
+                if resumeInterruptedWork || !unavailableGalleryIDs.isEmpty || !store.unresolvedGalleryIDs.isEmpty {
+                    scheduleRefresh()
+                }
+            }
+        }
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor [weak self] in
-            self?.library.invalidateCaptureOrder()
-            self?.requestVisibleGalleryRefresh()
-            self?.scheduleRefresh()
+            self?.favorites.libraryDidChange()
+            self?.markLibraryChanged()
         }
+    }
+
+    private func markLibraryChanged() {
+        if !libraryDirty {
+            libraryDirty = true
+            allRefreshTask?.cancel()
+            library.invalidateCaptureOrder()
+            cancelOverviewWork()
+            if visibleGalleryRefreshTask != nil { cancelVisibleGalleryRefresh() }
+        }
+        guard isApplicationActive, !isDeletingPhotos else { return }
+        scheduleRefresh()
     }
 
     private func requestVisibleGalleryRefresh() {
@@ -585,77 +734,82 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         refreshVisibleGalleryIfNeeded()
     }
 
+    private var canRefreshVisit: Bool {
+        isApplicationActive && !showSwitcher && detailIndex == nil &&
+            pendingDeletionRequest == nil && !isDeletingPhotos && !isSortingPhotos &&
+            gallerySelectionTask == nil &&
+            (library.authorizationStatus == .authorized || library.authorizationStatus == .limited)
+    }
+
+    private struct VisitUpdate {
+        let order: GalleryVisitOrder
+        let page: GalleryVisitOrder.PageUpdate
+    }
+
+    private func prepareVisit(for gallery: PunctumGallery) async -> VisitUpdate? {
+        guard let order = await library.visitOrder(for: gallery) else { return nil }
+        while !Task.isCancelled {
+            let loaded = photos.count
+            let excluded = excludedPhotoIDs(for: gallery)
+            guard let page = await order.comparing(photos, excluding: excluded,
+                limit: max(loaded, Self.galleryPageCount)), !Task.isCancelled else { return nil }
+            // The user may have paged further while a large album was being checked.
+            guard photos.count == loaded, excluded == excludedPhotoIDs(for: gallery) else { continue }
+            return VisitUpdate(order: order, page: page)
+        }
+        return nil
+    }
+
+    private func install(_ update: VisitUpdate, for gallery: PunctumGallery, entering: Bool) {
+        library.pin(update.order, for: gallery)
+        if entering, isApplicationActive, photos.isEmpty || isSortingPhotos,
+           let replacement = update.page.replacement {
+            GalleryThumbnails.shared.prime(replacement, pixelWidth: screenPixels)
+        }
+        galleryFetchNextIndex = update.page.nextIndex
+        let exhausted = galleryFetchNextIndex >= update.page.total
+        if exhausted != galleryFetchExhausted { galleryFetchExhausted = exhausted }
+        if let replacement = update.page.replacement {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { photos = replacement }
+        }
+        if isLoading { isLoading = false }
+        if entering {
+            refreshOverview(for: gallery, visit: update.order)
+        }
+    }
+
     private func refreshVisibleGalleryIfNeeded() {
-        guard isApplicationActive, visibleGalleryRefreshRequested, let gallery = currentGallery,
-              !showSwitcher, detailIndex == nil, pendingDeletionRequest == nil, !isDeletingPhotos,
-              !isSortingPhotos, gallerySelectionTask == nil,
-              library.authorizationStatus == .authorized || library.authorizationStatus == .limited else { return }
+        guard visibleGalleryRefreshRequested, let gallery = currentGallery, canRefreshVisit else { return }
         visibleGalleryRefreshGeneration += 1
         let generation = visibleGalleryRefreshGeneration
         visibleGalleryRefreshTask?.cancel()
         visibleGalleryRefreshTask = Task { [weak self] in
-            guard let self else { return }
-            await library.pinCaptureOrderAsync(for: gallery)
-            guard !Task.isCancelled, generation == visibleGalleryRefreshGeneration else { return }
+            guard let self, let update = await prepareVisit(for: gallery),
+                  !Task.isCancelled, generation == visibleGalleryRefreshGeneration else { return }
             visibleGalleryRefreshTask = nil
             guard currentGalleryID == gallery.id, currentGallery?.sortOrder == gallery.sortOrder,
-                  isApplicationActive, !showSwitcher, detailIndex == nil, pendingDeletionRequest == nil,
-                  !isDeletingPhotos, !isSortingPhotos, gallerySelectionTask == nil else { return }
+                  canRefreshVisit else { return }
             visibleGalleryRefreshRequested = false
-            loadCurrentGallery()
+            install(update, for: gallery, entering: false)
         }
     }
 
     private func scheduleRefresh() {
         refreshTask?.cancel()
+        // A burst of favorite changes should update the current heart immediately,
+        // but only rebuild the album's capture order once the viewer closes.
+        guard detailIndex == nil || !libraryDirty else { return }
         refreshTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, let self else { return }
-            guard self.isApplicationActive, !self.isDeletingPhotos else { return }
-            self.refreshAll()
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self, isApplicationActive, !isDeletingPhotos else { return }
+            refreshAll()
         }
-    }
-
-    private func loadCurrentGallery() {
-        guard detailIndex == nil, pendingDeletionRequest == nil, !isDeletingPhotos else { return }
-        guard let gallery = currentGallery else {
-            photos = []
-            isLoading = false
-            galleryFetchNextIndex = 0
-            galleryFetchExhausted = true
-            return
-        }
-        galleryLoadGeneration += 1
-        let generation = galleryLoadGeneration
-        let excluded = excludedPhotoIDs(for: gallery)
-        let keepExistingList = !photos.isEmpty
-        if !keepExistingList { isLoading = true }
-
-        let pageLimit = keepExistingList ? max(photos.count, Self.galleryPageCount) : Self.galleryPageCount
-        let page = library.fetchPhotoPage(
-            in: gallery,
-            excluding: excluded,
-            startIndex: 0,
-            limit: pageLimit
-        )
-        guard generation == galleryLoadGeneration else { return }
-        galleryFetchNextIndex = page.nextIndex
-        galleryFetchExhausted = page.nextIndex >= page.total
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            photos = keepExistingList ? mergePhotos(current: photos, incoming: page.photos) : page.photos
-        }
-        imageCache.startCaching(
-            Array(photos.prefix(16)),
-            targetSize: CGSize(width: 900, height: 900)
-        )
-        refreshOverview(for: gallery)
-        isLoading = false
     }
 
     func loadMorePhotos() {
-        guard let gallery = currentGallery,
+        guard let gallery = currentGallery, !showSwitcher, gallerySelectionTask == nil,
               !isLoading,
               !isSortingPhotos,
               !isLoadingMorePhotos,
@@ -663,7 +817,6 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
               pendingDeletionRequest == nil,
               !galleryFetchExhausted else { return }
         isLoadingMorePhotos = true
-        let generation = galleryLoadGeneration
         let excluded = excludedPhotoIDs(for: gallery)
         let page = library.fetchPhotoPage(
             in: gallery,
@@ -671,24 +824,16 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             startIndex: galleryFetchNextIndex,
             limit: Self.galleryPageCount
         )
-        guard generation == galleryLoadGeneration, currentGalleryID == gallery.id else {
-            isLoadingMorePhotos = false
-            return
-        }
         galleryFetchNextIndex = page.nextIndex
-        galleryFetchExhausted = page.nextIndex >= page.total
-        let existingIDs = Set(photos.map(\.id))
-        let appended = page.photos.filter { existingIDs.contains($0.id) == false }
+        if page.nextIndex >= page.total { galleryFetchExhausted = true }
+        // Pages share the same immutable visit and advance by its absolute cursor.
+        let appended = page.photos
         if !appended.isEmpty {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 photos.append(contentsOf: appended)
             }
-            imageCache.startCaching(
-                Array(appended.prefix(16)),
-                targetSize: CGSize(width: 900, height: 900)
-            )
         }
         isLoadingMorePhotos = false
     }
@@ -698,12 +843,13 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         refreshOverview(for: gallery)
     }
 
-    private func refreshOverview(for gallery: PunctumGallery) {
+    private func refreshOverview(for gallery: PunctumGallery, visit: GalleryVisitOrder? = nil) {
+        guard isApplicationActive else { resumeInterruptedWork = true; return }
         overviewTasks[gallery.id]?.cancel()
         let excluded = excludedPhotoIDs(for: gallery)
         overviewTasks[gallery.id] = Task { [weak self] in
             guard let self else { return }
-            let overview = await library.overview(for: gallery, excluding: excluded)
+            let overview = await library.overview(for: gallery, excluding: excluded, visit: visit)
             guard !Task.isCancelled, galleries.contains(where: { $0.id == gallery.id }) else { return }
             applyOverview(overview, for: gallery)
             overviewTasks[gallery.id] = nil
@@ -724,10 +870,17 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         let usePrevious = previous?.covers.isEmpty == false
         let cachedIDs = usePrevious ? previous?.covers.map(\.id) : cached?.coverAssetIDs
         let cachedPostcard = usePrevious ? previous?.postcardCoverPath : cached?.postcardCoverPath
+        let cachedFilm = usePrevious ? previous?.filmCoverPath : cached?.filmCoverPath
         let cachedTicket = usePrevious ? previous?.ticketCoverPath : cached?.ticketCoverPath
         let cachedColor = usePrevious ? previous?.ticketDominantColorARGB : cached?.ticketDominantColorARGB
         let cachedVersion = usePrevious ? previous?.ticketColorVersion : cached?.ticketColorVersion
-        let canReuseAssets = cachedIDs == coverIDs
+        let sameCovers = previous.map {
+            $0.covers.count == overview.covers.count && zip($0.covers, overview.covers).allSatisfy {
+                GalleryVisitOrder.sameVersion($0.asset, $1.asset)
+            }
+        } ?? false
+        let matches = cachedIDs == coverIDs && (!usePrevious || sameCovers)
+        let canReuseAssets = matches
             && imageCache.isValidCacheFile(cachedPostcard)
             && imageCache.isValidCacheFile(cachedTicket)
             && cachedColor != nil
@@ -739,7 +892,16 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             overview.ticketDominantColorARGB = cachedColor
             overview.ticketColorVersion = GalleryImageCache.ticketColorVersion
         }
-        overviews[gallery.id] = overview
+        overview.filmCoverPath = matches && imageCache.matchesFilm(cachedFilm, galleryID: gallery.id,
+                                                                  covers: overview.covers) ? cachedFilm : nil
+        let unchanged = sameCovers && previous?.gallery == overview.gallery &&
+            previous?.filmCoverPath == overview.filmCoverPath &&
+            previous?.count == overview.count && previous?.timeSpan == overview.timeSpan &&
+            previous?.postcardCoverPath == overview.postcardCoverPath &&
+            previous?.ticketCoverPath == overview.ticketCoverPath &&
+            previous?.ticketDominantColorARGB == overview.ticketDominantColorARGB &&
+            previous?.ticketColorVersion == overview.ticketColorVersion
+        if !unchanged { overviews[gallery.id] = overview }
         expectedCoverIDs[gallery.id] = coverIDs
 
         if coverIDs.isEmpty {
@@ -747,7 +909,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             saveSnapshot(for: overview)
             return
         }
-        if canReuseAssets {
+        if canReuseAssets, overview.filmCoverPath != nil {
             saveSnapshot(for: overview)
             return
         }
@@ -755,7 +917,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         // Covers are only visible on the home screen. Do not render/encode them
         // while the user is scrolling the gallery after a batch deletion.
         guard currentGalleryID == nil || showSwitcher else { return }
-        if previous?.covers.map(\.id) == coverIDs, coverBuildTasks[gallery.id] != nil { return }
+        if sameCovers, coverBuildTasks[gallery.id] != nil { return }
         coverBuildTasks.removeValue(forKey: gallery.id)?.cancel()
         coverBuildTasks[gallery.id] = Task { [weak self] in
             guard let self else { return }
@@ -765,6 +927,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
                   var current = overviews[gallery.id],
                   current.covers.map(\.id) == coverIDs else { return }
             current.postcardCoverPath = assets.postcardCoverPath
+            current.filmCoverPath = assets.filmCoverPath
             current.ticketCoverPath = assets.ticketCoverPath
             current.ticketDominantColorARGB = assets.ticketDominantColorARGB
             current.ticketColorVersion = assets.ticketColorVersion
@@ -772,18 +935,6 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             saveSnapshot(for: current)
             coverBuildTasks.removeValue(forKey: gallery.id)
         }
-    }
-
-    private func buildOverview(gallery: PunctumGallery, photos: [PhotoItem]) -> GalleryOverview {
-        GalleryOverview(
-            gallery: gallery,
-            count: photos.count,
-            timeSpan: PunctumFormatting.timeSpan(
-                oldest: photos.map { CaptureDateIndex.shared.date(for: $0.asset) }.min(),
-                newest: photos.map { CaptureDateIndex.shared.date(for: $0.asset) }.max()
-            ),
-            covers: Array(photos.prefix(4))
-        )
     }
 
     private func persistGalleries() {
@@ -798,27 +949,14 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         activeTombstoneIDs.union(hiddenAssetIDs[gallery.id] ?? [])
     }
 
-    private func mergePhotos(current: [PhotoItem], incoming: [PhotoItem]) -> [PhotoItem] {
-        guard !current.isEmpty else { return incoming }
-        let existing = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
-        return incoming.map { photo in
-            guard var kept = existing[photo.id] else { return photo }
-            if !kept.hasKnownSize {
-                kept.resolvedWidth = photo.resolvedWidth ?? photo.width
-                kept.resolvedHeight = photo.resolvedHeight ?? photo.height
-            }
-            return kept
-        }
-    }
-
     private func markDeleting(_ photos: [PhotoItem]) {
         let expiry = Date().addingTimeInterval(Self.deleteTombstoneDuration)
         deleteTombstones.mark(photos.map(\.id), expiresAt: expiry)
-        Task { [weak self] in
+        tombstoneCleanupTask?.cancel()
+        tombstoneCleanupTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.deleteTombstoneDuration))
-            guard let self else { return }
-            pruneExpiredTombstones()
-            refreshAll()
+            guard !Task.isCancelled else { return }
+            self?.pruneExpiredTombstones()
         }
     }
 
@@ -831,7 +969,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     }
 
     private func hydrateOverviewSnapshots() {
-        guard library.authorizationStatus == .authorized || library.authorizationStatus == .limited else { return }
+        guard library.authorizationStatus == .authorized else { return }
         for gallery in galleries {
             guard let snapshot = overviewSnapshots[gallery.id] else { continue }
             let validColor = snapshot.ticketColorVersion == GalleryImageCache.ticketColorVersion
@@ -842,6 +980,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
                 covers: [],
                 postcardCoverPath: imageCache.isValidCacheFile(snapshot.postcardCoverPath)
                     ? snapshot.postcardCoverPath : nil,
+                filmCoverPath: imageCache.isValidCacheFile(snapshot.filmCoverPath) ? snapshot.filmCoverPath : nil,
                 ticketCoverPath: imageCache.isValidCacheFile(snapshot.ticketCoverPath)
                     ? snapshot.ticketCoverPath : nil,
                 ticketDominantColorARGB: validColor ? snapshot.ticketDominantColorARGB : nil,
@@ -851,7 +990,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
     }
 
     private func hydrateCachedCovers() async {
-        guard library.authorizationStatus == .authorized || library.authorizationStatus == .limited else { return }
+        guard library.authorizationStatus == .authorized else { return }
         for gallery in galleries {
             guard let snapshot = overviewSnapshots[gallery.id], !snapshot.coverAssetIDs.isEmpty else { continue }
             let covers = await library.photoItemsAsync(localIdentifiers: snapshot.coverAssetIDs)
@@ -863,8 +1002,11 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
                 continue
             }
             current.covers = covers
+            if !imageCache.matchesFilm(current.filmCoverPath, galleryID: gallery.id, covers: covers) {
+                current.filmCoverPath = nil
+            }
             overviews[gallery.id] = current
-            if current.postcardCoverPath == nil || current.ticketCoverPath == nil {
+            if current.postcardCoverPath == nil || current.ticketCoverPath == nil || current.filmCoverPath == nil {
                 applyOverview(current, for: gallery)
             }
             await Task.yield()
@@ -878,6 +1020,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
            previous?.timeSpan == overview.timeSpan,
            previous?.coverAssetIDs == coverIDs,
            previous?.postcardCoverPath == overview.postcardCoverPath,
+           previous?.filmCoverPath == overview.filmCoverPath,
            previous?.ticketCoverPath == overview.ticketCoverPath,
            previous?.ticketDominantColorARGB == overview.ticketDominantColorARGB,
            previous?.ticketColorVersion == overview.ticketColorVersion { return }
@@ -887,6 +1030,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             timeSpan: overview.timeSpan,
             coverAssetIDs: coverIDs,
             postcardCoverPath: overview.postcardCoverPath,
+            filmCoverPath: overview.filmCoverPath,
             ticketCoverPath: overview.ticketCoverPath,
             ticketDominantColorARGB: overview.ticketDominantColorARGB,
             ticketColorVersion: overview.ticketColorVersion,
@@ -902,7 +1046,7 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         }
     }
 
-    private static let homeSubtitles = [
+    static let homeSubtitles = [
         "每一个画廊，都是你来时的路",
         "那些感动你的，那些你凝望的",
         "摄影的第一课：所有平凡都藏着神迹",
@@ -931,6 +1075,10 @@ final class GalleryViewModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         "留住一束光，也留住当时的自己",
         "把平凡看久一点，奇迹就会显影",
         "有些光，只在回望时抵达",
+        "总有一处细节，替整张照片说话",
+        "那一眼的心动，值得再看一眼",
+        "拍下一个人，也拍下你看他的方式",
+        "想不明白的时候，出去拍一张",
     ]
 }
 

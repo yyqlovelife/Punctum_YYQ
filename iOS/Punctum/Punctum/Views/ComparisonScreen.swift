@@ -226,8 +226,30 @@ private final class ComparisonPhotoLoader: ObservableObject {
 
 struct ComparePhotosIcon: View {
     var body: some View {
-        Image("compare_photos", bundle: .main)
-            .renderingMode(.original)
-            .resizable().scaledToFit()
+        Canvas { context, size in
+            // Keep the two pictures and the original 24 x 15.5 pt footprint.
+            // Inset the strokes so the thicker inner edges stay separated.
+            let line = DetailIconMetrics.stroke
+            let style = StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round)
+            let gap: CGFloat = 1.3
+            let width = (size.width * 0.89 - gap) / 2
+            let height = size.height * 0.57
+            for index in 0..<2 {
+                let x = size.width / 2 + (index == 0 ? -width - gap / 2 : gap / 2)
+                let rect = CGRect(x: x, y: (size.height - height) / 2, width: width, height: height)
+                let frame = rect.insetBy(dx: line / 2, dy: line / 2)
+                context.stroke(Path(roundedRect: frame, cornerRadius: 1.25), with: .foreground, style: style)
+                func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+                    CGPoint(x: rect.minX + width * u, y: rect.minY + height * v)
+                }
+                var landscape = Path()
+                landscape.move(to: point(0.23, 0.66))
+                landscape.addLine(to: point(0.43, 0.43))
+                landscape.addLine(to: point(0.57, 0.57))
+                landscape.addLine(to: point(0.66, 0.50))
+                landscape.addLine(to: point(0.77, 0.64))
+                context.stroke(landscape, with: .foreground, style: style)
+            }
+        }
     }
 }

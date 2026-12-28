@@ -30,15 +30,12 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Punctum 需要将导出的页面保存到系统相册。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Punctum 需要访问你的照片和图集，用于创建与浏览画廊。</string>
+	<string>Punctum 需要访问你的照片和图集，用于创建与浏览画廊，并与系统相册同步收藏。</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>CormorantGaramond-Medium.ttf</string>
 		<string>CormorantGaramond-Regular.ttf</string>
 		<string>CormorantGaramond-SemiBold.ttf</string>
-		<string>Georgia-Bold.ttf</string>
-		<string>Georgia-Italic.ttf</string>
-		<string>Georgia.ttf</string>
 		<string>LibreBaskerville-Bold.ttf</string>
 		<string>LibreBaskerville-Regular.ttf</string>
 		<string>NotoSerifSC-Medium.ttf</string>
@@ -46,6 +43,7 @@
 		<string>NotoSerifSC-SemiBold.ttf</string>
 		<string>newsreader_regular.ttf</string>
 		<string>newsreader_semibold.ttf</string>
+		<string>averia_serif_libre_regular.ttf</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

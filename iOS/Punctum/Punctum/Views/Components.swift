@@ -151,6 +151,79 @@ struct InvitationCardButtonStyle: PrimitiveButtonStyle {
     }
 }
 
+/// A short tap must still finish the downstroke before returning and changing text.
+/// The gesture stays on a stationary, transparent area, outside both transforms.
+struct HomeQuoteButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        QuotePress(label: configuration.label, action: configuration.trigger)
+    }
+
+    private struct QuotePress: View {
+        let label: PrimitiveButtonStyleConfiguration.Label
+        let action: () -> Void
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var pressed = false
+        @State private var released = false
+        @State private var downstrokeComplete = false
+        @State private var generation = 0
+
+        var body: some View {
+            label
+                .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+                .offset(y: pressed && !reduceMotion ? 2 : 0)
+                .opacity(pressed ? 0.78 : 1)
+                .overlay {
+                    ImmediatePressGestureOverlay { phase in
+                        switch phase {
+                        case .began:
+                            guard !released else { return }
+                            generation += 1
+                            let token = generation
+                            downstrokeComplete = reduceMotion
+                            if reduceMotion { pressed = true; return }
+                            withAnimation(.easeOut(duration: 0.11)) {
+                                pressed = true
+                            } completion: {
+                                guard token == generation else { return }
+                                downstrokeComplete = true
+                                if released { rebound() }
+                            }
+                        case .ended:
+                            guard pressed, !released else { return }
+                            released = true
+                            if downstrokeComplete { rebound() }
+                        case .cancelled:
+                            if !released { cancel() }
+                        }
+                    }
+                    .padding(.vertical, -8)
+                }
+                .accessibilityAction { action() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    cancel()
+                }
+                .onDisappear(perform: cancel)
+        }
+
+        private func rebound() {
+            let token = generation
+            withAnimation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.72)) {
+                pressed = false
+            } completion: {
+                guard token == generation else { return }
+                released = false
+                action()
+            }
+        }
+
+        private func cancel() {
+            generation += 1
+            released = false
+            pressed = false
+        }
+    }
+}
+
 struct HeaderBackButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         ImmediatePressButtonBody(action: configuration.trigger) { isPressed in
@@ -393,11 +466,16 @@ struct FrameButton: View {
     }
 }
 
+enum DetailIconMetrics {
+    static let size: CGFloat = 23
+    static let stroke: CGFloat = size * 0.085
+}
+
 struct MoveToAlbumIcon: View {
     var body: some View {
         Canvas { context, size in
-            let line = max(size.width * 0.085, 1.2)
-            var back = Path(roundedRect: CGRect(
+            let line = DetailIconMetrics.stroke
+            let back = Path(roundedRect: CGRect(
                 x: size.width * 0.08,
                 y: size.height * 0.08,
                 width: size.width * 0.46,
@@ -405,7 +483,7 @@ struct MoveToAlbumIcon: View {
             ), cornerRadius: size.width * 0.06)
             context.stroke(back, with: .foreground, lineWidth: line)
 
-            var front = Path(roundedRect: CGRect(
+            let front = Path(roundedRect: CGRect(
                 x: size.width * 0.22,
                 y: size.height * 0.28,
                 width: size.width * 0.46,

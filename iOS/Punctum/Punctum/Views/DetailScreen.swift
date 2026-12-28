@@ -3,6 +3,12 @@ import SwiftUI
 import UIKit
 
 struct DetailScreen: View {
+    @Environment(\.scenePhase) private var scenePhase
+    private var highlightsEnabled: Bool {
+        scenePhase == .active && !closing && !moving && !showMovePicker &&
+        !showComparisonPicker && comparisonSession == nil && !livePlaybackActive
+    }
+
     let photos: [PhotoItem]
     let startIndex: Int
     let initialMetadata: PhotoMetadata?
@@ -31,8 +37,6 @@ struct DetailScreen: View {
     @State private var visiblePhotos: [PhotoItem]
     @State private var centerMessage: String?
     @State private var showDeleteHint = false
-    @State private var saving = false
-    @State private var sharePayload: SharePayload?
     @State private var pendingDeletedIDs: Set<String> = []
     @State private var pendingDeletedPhotos: [PhotoItem] = []
     @State private var closing = false
@@ -164,6 +168,7 @@ struct DetailScreen: View {
                             screenSize: screenSize,
                             safeAreaTop: geometry.safeAreaInsets.top,
                             metadata: preparedMetadata,
+                            highlightsEnabled: highlightsEnabled,
                             locked: deletionCard != nil || deletionSettling,
                             generation: pageViewGeneration,
                             onToggleControls: {
@@ -225,12 +230,13 @@ struct DetailScreen: View {
                         .transition(.opacity)
                 }
 
-                if controlsVisible, deletionCard == nil {
+                if controlsVisible, deletionCard == nil, let photo = currentPhoto {
                     DetailControls(
-                        saving: saving,
+                        photo: photo,
                         onClose: closeDetail,
-                        onEdit: editInLightroom,
-                        onSave: { savePage(screenSize: screenSize) },
+                        onFavoriteError: { message in
+                            if currentPhoto?.id == photo.id, !closing { showMessage(message) }
+                        },
                         onMove: { showMovePicker = true },
                         onCompare: beginComparison
                     )
@@ -252,7 +258,6 @@ struct DetailScreen: View {
             deletionCard = nil
             frozenDeleteReplacementID = nil
         }
-        .statusBarHidden(!controlsVisible)
         .persistentSystemOverlays(.hidden)
         .onChange(of: currentIndex) { _, index in
             livePlaybackActive = false
@@ -302,9 +307,6 @@ struct DetailScreen: View {
         .task { await showTutorialsIfNeeded() }
         .task(id: currentPhoto?.id) {
             await prepareMetadata(around: currentIndex)
-        }
-        .sheet(item: $sharePayload) { payload in
-            ShareSheet(items: [payload.url])
         }
         .overlay {
             if showMovePicker {
@@ -630,38 +632,56 @@ struct DetailScreen: View {
         showMessage("上滑页面，支持快速删除图片", duration: .seconds(4))
     }
 
-    private func editInLightroom() {
-        guard let photo = currentPhoto else { return }
-        guard LightroomService.shared.isInstalled else {
-            showMessage("请下载 Lightroom 后使用编辑")
-            return
+}
+
+private struct DetailControl<Icon: View>: View {
+    let id: String
+    let label: String
+    let action: () -> Void
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        Button(action: action) {
+            icon()
+                .font(.system(size: DetailIconMetrics.size, weight: .medium))
+                .foregroundStyle(PunctumTheme.bone)
+                .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
         }
-        Task { @MainActor in
-            do {
-                sharePayload = SharePayload(url: try await LightroomService.shared.prepareOriginalFile(photo))
-            } catch {
-                showMessage("照片原图读取失败，请稍后重试")
-            }
-        }
+        .buttonStyle(IconPressButtonStyle())
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("detail-\(id)")
+    }
+}
+
+private struct DetailFavoriteButton: View {
+    @EnvironmentObject private var favorites: PhotoFavorites
+    @Environment(\.scenePhase) private var scenePhase
+    let photo: PhotoItem
+    let onError: (String) -> Void
+
+    private struct Lookup: Equatable {
+        let id: String
+        let active: Bool
+        let revision: Int
     }
 
-    private func savePage(screenSize: CGSize) {
-        guard let photo = currentPhoto, !saving else { return }
-        let displayNumber = currentIndex + 1
-        saving = true
-        centerMessage = nil
-        Task { @MainActor in
-            do {
-                try await ExportService.shared.renderDetailPageAndSave(
-                    photo: photo,
-                    displayNumber: displayNumber,
-                    screenSize: screenSize
-                )
-                showMessage("已保存当前页面到系统相册 Punctum")
-            } catch {
-                showMessage("保存失败，请稍后重试")
+    var body: some View {
+        let id = photo.id
+        let marked = favorites.value(for: id, fallback: photo.asset.isFavorite)
+        let lookup = Lookup(id: id, active: scenePhase == .active, revision: favorites.revision)
+        DetailControl(id: "favorite", label: marked ? "取消收藏" : "收藏", action: {
+            Task { @MainActor in
+                if let message = await favorites.set(!marked, for: id) { onError(message) }
             }
-            saving = false
+        }) {
+            Image(systemName: marked ? "heart.fill" : "heart")
+                .foregroundStyle(marked ? Color.red : PunctumTheme.bone)
+        }
+        .disabled(favorites.isUpdating(id))
+        .accessibilityValue(marked ? "已收藏" : "未收藏")
+        .task(id: lookup) {
+            if lookup.active { await favorites.refresh(id) }
         }
     }
 }
@@ -669,53 +689,31 @@ struct DetailScreen: View {
 private struct DetailControls: View {
     static let rowHeight: CGFloat = 60
 
-    let saving: Bool
+    let photo: PhotoItem
     let onClose: () -> Void
-    let onEdit: () -> Void
-    let onSave: () -> Void
+    let onFavoriteError: (String) -> Void
     let onMove: () -> Void
     let onCompare: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
-            controlButton("arrow.left", label: "返回", color: PunctumTheme.bone, action: onClose)
-            Spacer()
-            controlButton("pencil", label: "使用 Lightroom 编辑", color: PunctumTheme.bone, action: onEdit)
-            controlButton("arrow.down.to.line", label: "保存到 Punctum 图集", color: saving ? PunctumTheme.muted : PunctumTheme.bone, action: onSave)
-                .disabled(saving)
-            Button(action: onMove) {
-                MoveToAlbumIcon()
-                    .foregroundStyle(PunctumTheme.bone)
-                    .frame(width: 23, height: 23)
-                    .frame(width: 56, height: 56)
-                    .contentShape(Rectangle())
+            DetailControl(id: "arrow.left", label: "返回", action: onClose) {
+                Image(systemName: "arrow.left")
             }
-            .buttonStyle(IconPressButtonStyle())
-            .accessibilityLabel("移动到其他图集")
-            Button(action: onCompare) {
+            Spacer(minLength: 0)
+            DetailFavoriteButton(photo: photo, onError: onFavoriteError)
+            DetailControl(id: "move", label: "移动到其他图集", action: onMove) {
+                MoveToAlbumIcon().frame(width: DetailIconMetrics.size, height: DetailIconMetrics.size)
+            }
+            DetailControl(id: "compare", label: "对比照片", action: onCompare) {
                 ComparePhotosIcon().frame(width: 27, height: 27)
-                    .frame(width: 56, height: 56).contentShape(Rectangle())
             }
-            .buttonStyle(IconPressButtonStyle())
-            .accessibilityLabel("对比照片")
-            .accessibilityIdentifier("detail-compare")
         }
         .padding(.horizontal, 4)
         .frame(height: Self.rowHeight)
         .contentShape(Rectangle())
     }
 
-    private func controlButton(_ name: String, label: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: name)
-                .font(.system(size: 23, weight: .medium))
-                .foregroundStyle(color)
-                .frame(width: 56, height: 56)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(IconPressButtonStyle())
-        .accessibilityLabel(label)
-    }
 }
 
 private struct FrozenDeletionCard: Equatable {
@@ -734,6 +732,7 @@ private struct DetailPager: View, Equatable {
     let screenSize: CGSize
     let safeAreaTop: CGFloat
     let metadata: [String: PhotoMetadata]
+    let highlightsEnabled: Bool
     let locked: Bool
     let generation: Int
     let onToggleControls: () -> Void
@@ -741,7 +740,7 @@ private struct DetailPager: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.photos == rhs.photos && lhs.selectedIndex == rhs.selectedIndex
             && lhs.screenSize == rhs.screenSize && lhs.safeAreaTop == rhs.safeAreaTop
-            && lhs.metadata == rhs.metadata && lhs.locked == rhs.locked
+            && lhs.metadata == rhs.metadata && lhs.locked == rhs.locked && lhs.highlightsEnabled == rhs.highlightsEnabled
             && lhs.generation == rhs.generation
     }
 
@@ -754,6 +753,9 @@ private struct DetailPager: View, Equatable {
                     livePlaybackActive: $livePlaybackActive,
                     pinchActive: $pinchActive,
                     pagingEnabled: true, isSelected: index == selectedIndex,
+                    highlightsEnabled: highlightsEnabled,
+                    previousAsset: index > 0 ? photos[index - 1].asset : nil,
+                    nextAsset: index + 1 < photos.count ? photos[index + 1].asset : nil,
                     initialMetadata: metadata[photo.id], interactionLocked: locked,
                     onPrevious: { if !locked, !pinchActive, index > 0 { selection = index - 1 } },
                     onNext: { if !locked, !pinchActive, index < photos.count - 1 { selection = index + 1 } },
@@ -804,6 +806,10 @@ private struct DetailPage: View {
     @State private var zoomResetTask: Task<Void, Never>?
     var pagingEnabled: Bool = true
     var isSelected: Bool = true
+    var highlightsEnabled: Bool = false
+    var previousAsset: PHAsset?
+    var nextAsset: PHAsset?
+    @StateObject private var position = DetailPagePosition()
     var initialMetadata: PhotoMetadata? = nil
     var interactionLocked: Bool = false
     var onPrevious: () -> Void = {}
@@ -854,6 +860,10 @@ private struct DetailPage: View {
                         livePhoto: livePhoto,
                         playbackMode: playbackMode,
                         hasBegunPlayback: hasBegunPlayback,
+                        highlights: pagingEnabled ? DetailHighlightPresentation(
+                            position: position, enabled: highlightsEnabled && playbackMode == .none,
+                            selected: isSelected, previous: previousAsset, next: nextAsset
+                        ) : nil,
                         zoomScale: zoomScale, zoomOffset: zoomOffset,
                         onFrameChange: { imageFrameInPage = $0 },
                         onTopAreaTap: onToggleControls,
@@ -914,6 +924,11 @@ private struct DetailPage: View {
             }
         }
         .coordinateSpace(name: "detailPage")
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .global).minX / max(1, proxy.size.width)
+        } action: { offset in
+            if pagingEnabled { position.offset = offset }
+        }
         .background(PunctumTheme.ink)
         .task(id: "\(photo.id)-\(isSelected)") {
             guard pagingEnabled && isSelected else { return }
@@ -1053,6 +1068,7 @@ private struct DetailPhotoFrame: View {
     let livePhoto: PHLivePhoto?
     let playbackMode: LivePlaybackMode
     let hasBegunPlayback: Bool
+    let highlights: DetailHighlightPresentation?
     var zoomScale: CGFloat = 1
     var zoomAnchor: UnitPoint = .center
     var zoomOffset: CGSize = .zero
@@ -1083,9 +1099,10 @@ private struct DetailPhotoFrame: View {
             }
             PhotoAssetImage(
                 photo: photo,
-                targetSize: CGSize(width: 2200, height: 2200),
+                targetSize: DetailStill.target,
                 contentMode: .fit,
-                skipDegraded: true
+                skipDegraded: true,
+                highlights: highlights
             )
             .opacity(fadeIn ? 0 : 1)
             .animation(fadeIn ? .easeOut(duration: 0.2) : .linear(duration: 0), value: fadeIn)
@@ -1167,11 +1184,6 @@ private struct DetailMetadataView: View {
             Text("\(label): \(value)").detailTextStyle()
         }
     }
-}
-
-private struct SharePayload: Identifiable {
-    let id = UUID()
-    let url: URL
 }
 
 private extension Text {

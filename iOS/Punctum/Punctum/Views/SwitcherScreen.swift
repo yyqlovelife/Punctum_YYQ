@@ -6,6 +6,7 @@ struct SwitcherScreen: View {
     let galleries: [PunctumGallery]
     let overviews: [String: GalleryOverview]
     let subtitle: String
+    let onShuffleSubtitle: () -> Void
     let invitationStyle: InvitationCardStyle
     var scrollToGalleryID: Binding<String?> = .constant(nil)
     let onSelect: (String) -> Void
@@ -16,6 +17,7 @@ struct SwitcherScreen: View {
 
     @State private var showSort = false
     @State private var addAfterSortDismissal = false
+    @Environment(\.thumbnailRequestsActive) private var thumbnailRequestsActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var displayedStyle: InvitationCardStyle?
     @State private var cardsVisible = true
@@ -55,13 +57,20 @@ struct SwitcherScreen: View {
                     .padding(.horizontal, 24)
                     .padding(.top, 16)
 
-                Text(subtitle)
-                    .font(PunctumTheme.serifSC(15))
-                    .tracking(0.1)
-                    .foregroundStyle(PunctumTheme.muted)
-                    .lineLimit(1)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 10)
+                Button(action: onShuffleSubtitle) {
+                    Text(subtitle)
+                        .font(PunctumTheme.serifSC(15))
+                        .tracking(0.1)
+                        .foregroundStyle(PunctumTheme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .buttonStyle(HomeQuoteButtonStyle())
+                .accessibilityLabel(Text(subtitle))
+                .accessibilityIdentifier("home-quote")
+                .accessibilityHint("换一句")
+                .padding(.horizontal, 24)
+                .padding(.top, 10)
 
                 ZStack {
                     PostcardList(
@@ -72,8 +81,10 @@ struct SwitcherScreen: View {
                         scrollToGalleryID: scrollToGalleryID,
                         onSelect: onSelect
                     )
+                    .environment(\.thumbnailRequestsActive, thumbnailRequestsActive && activeStyle == .postcard)
                     .opacity(activeStyle == .postcard ? 1 : 0)
                     .allowsHitTesting(activeStyle == .postcard)
+                    .accessibilityHidden(activeStyle != .postcard)
 
                     TicketList(
                         galleries: galleries,
@@ -82,10 +93,12 @@ struct SwitcherScreen: View {
                         scrollToGalleryID: scrollToGalleryID,
                         onSelect: onSelect
                     )
+                    .environment(\.thumbnailRequestsActive, thumbnailRequestsActive && activeStyle == .ticket)
                     .opacity(activeStyle == .ticket ? 1 : 0)
                     .allowsHitTesting(activeStyle == .ticket)
+                    .accessibilityHidden(activeStyle != .ticket)
 
-                    ReversalFilmGrid(
+                    FilmStripHome(
                         galleries: galleries,
                         overviews: overviews,
                         availableWidth: geometry.size.width,
@@ -93,8 +106,10 @@ struct SwitcherScreen: View {
                         scrollToGalleryID: scrollToGalleryID,
                         onSelect: onSelect
                     )
+                    .environment(\.thumbnailRequestsActive, thumbnailRequestsActive && activeStyle == .reversalFilm)
                     .opacity(activeStyle == .reversalFilm ? 1 : 0)
                     .allowsHitTesting(activeStyle == .reversalFilm)
+                    .accessibilityHidden(activeStyle != .reversalFilm)
                 }
                 .opacity(cardsVisible ? 1 : 0)
                 .scaleEffect(reduceMotion || cardsVisible ? 1 : 0.96)
@@ -486,8 +501,9 @@ private struct PostcardInvitationCard: View {
                     Color.clear.frame(height: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         let dateLine = PunctumFormatting.compactSpan(overview.timeSpan)
-                        Text("关于 \(overview.count) 幅作品的故事")
-                            .font(PunctumTheme.serifSC(12))
+                        Text(PunctumFormatting.homeStory(overview.count))
+                            .font(PunctumTheme.newsreader(12))
+                            .minimumScaleFactor(0.8)
                             .fontWeight(.regular)
                             .frame(height: 16, alignment: .center)
                         Text(dateLine.isEmpty ? "时间未知" : dateLine)
@@ -717,7 +733,7 @@ private struct TicketInvitationCard: View {
                             )
                             Spacer(minLength: 0)
                             TicketInfoBand(
-                                story: "关于 \(overview.count) 幅作品的故事",
+                                story: PunctumFormatting.homeStory(overview.count),
                                 time: PunctumFormatting.compactSpan(overview.timeSpan).isEmpty
                                     ? "Time unknown"
                                     : PunctumFormatting.compactSpan(overview.timeSpan)
@@ -789,7 +805,7 @@ private struct TicketInfoBand: View {
                 .scaleEffect(x: 0.92, anchor: .leading)
             Spacer().frame(height: 1)
             Text(story)
-                .font(PunctumTheme.serifSC(7))
+                .font(PunctumTheme.newsreader(7))
                 .fontWeight(.regular)
                 .foregroundStyle(Color(red: 5 / 255, green: 5 / 255, blue: 5 / 255))
                 .lineLimit(1)

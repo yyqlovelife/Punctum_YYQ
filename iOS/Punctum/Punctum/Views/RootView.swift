@@ -6,8 +6,10 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var renameTarget: PunctumGallery?
     @State private var renameText = ""
+    @State private var scrolledGalleryID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var showingHome: Bool { model.showSwitcher || model.currentGallery == nil || model.galleryReadyID != model.currentGalleryID }
+    private var gridActive: Bool { !showingHome && model.detailIndex == nil && scenePhase == .active }
 
     var body: some View {
         ZStack {
@@ -32,8 +34,12 @@ struct RootView: View {
                     onDeletePhoto: model.deletePhoto,
                     returnTargetID: model.galleryReturnTargetID,
                     onReturnPositioned: model.finishGalleryReturnPositioning,
-                    onLoadMore: model.loadMorePhotos
+                    onLoadMore: model.loadMorePhotos,
+                    onScrollStateChange: { scrolledGalleryID = $0 },
+                    prefetchEnabled: gridActive
                 )
+                .environment(\.thumbnailRequestsActive, gridActive)
+                .id(gallery.id)
                 .opacity(showingHome ? 0 : 1)
                 .offset(y: reduceMotion || !showingHome ? 0 : 8)
                 .allowsHitTesting(!showingHome && model.detailIndex == nil)
@@ -44,6 +50,7 @@ struct RootView: View {
                     galleries: model.galleries,
                     overviews: model.overviews,
                     subtitle: model.homeSubtitle,
+                    onShuffleSubtitle: model.shuffleHomeSubtitle,
                     invitationStyle: model.invitationStyle,
                     scrollToGalleryID: $model.pendingHomeScrollID,
                     onSelect: model.selectGallery,
@@ -52,6 +59,7 @@ struct RootView: View {
                     onMove: model.moveGallery,
                     onDelete: model.removeGallery
                 )
+                .environment(\.thumbnailRequestsActive, showingHome && scenePhase == .active)
                 .opacity(showingHome ? 1 : 0)
                 .allowsHitTesting(showingHome && model.detailIndex == nil)
                 .accessibilityHidden(!showingHome)
@@ -75,6 +83,7 @@ struct RootView: View {
                     onLoadMore: model.loadMorePhotos,
                     onCommitComparisonDelete: model.commitComparisonDeletion
                 )
+                .environmentObject(model.favorites)
                 .id(model.detailSession)
                 .opacity(model.detailVisible ? 1 : 0)
                 .allowsHitTesting(model.detailVisible)
@@ -88,6 +97,9 @@ struct RootView: View {
                     .zIndex(30)
             }
         }
+        // Keep one owner from the first detail frame through the last exit frame.
+        .statusBarHidden(GalleryStatusBar.hidden(home: showingHome, detail: model.detailIndex != nil,
+                                               galleryID: model.currentGalleryID, scrolledID: scrolledGalleryID))
         .animation(.easeOut(duration: showingHome ? 0.16 : 0.18), value: showingHome)
         .sheet(isPresented: $model.showAlbumPicker) {
             AlbumPickerView(

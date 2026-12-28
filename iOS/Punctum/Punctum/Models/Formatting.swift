@@ -1,6 +1,10 @@
 import Foundation
 
 enum PunctumFormatting {
+    static func homeStory(_ count: Int) -> String {
+        "Stories Behind \(count) Photographs"
+    }
+
     static func detailDate(_ date: Date?) -> String? {
         guard let date else { return nil }
         return detailDateFormatter.string(from: date)

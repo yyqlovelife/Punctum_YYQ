@@ -8,126 +8,110 @@ final class PhotoLibraryService {
 
     private var pinGeneration = 0
     private var orderGeneration = 0
-    private var completedOrderGeneration: [String: Int] = [:]
-    private var pinnedOrder: [String: [PHAsset]] = [:]
+    private var pinnedOrder: [String: GalleryVisitOrder] = [:]
     private var captureOrder: [String: [PHAsset]] = [:]
-    private var indexing: [String: Task<Void, Never>] = [:]
+    private var indexing: [String: (id: UUID, task: Task<[PHAsset]?, Never>)] = [:]
 
-    func prepareCaptureOrder(for gallery: PunctumGallery) async {
-        if completedOrderGeneration[gallery.id] == orderGeneration { return }
-        if let task = indexing[gallery.id] { await task.value; return }
+    @discardableResult
+    func prepareCaptureOrder(for gallery: PunctumGallery) async -> Bool {
+        if captureOrder[gallery.id] != nil { return false }
         let generation = orderGeneration
-        let task = Task { @MainActor in
-            let assets = await Self.fetchAssetsInBackground(for: gallery)
-            guard !Task.isCancelled else { return }
-            for (index, asset) in assets.enumerated() {
-                guard !Task.isCancelled else { return }
-                await CaptureDateIndex.shared.prepare(asset)
-                if index.isMultiple(of: 32) { await Task.yield() }
-            }
-            guard generation == orderGeneration, !Task.isCancelled else { return }
-            // Snapshot keys once; sorting large libraries must not monopolize UI work.
-            var keys: [(asset: PHAsset, date: Date, modified: Date, id: String)] = []
-            for (index, asset) in assets.enumerated() {
-                guard !Task.isCancelled else { return }
-                keys.append((asset, CaptureDateIndex.shared.date(for: asset),
-                             asset.modificationDate ?? .distantPast, asset.localIdentifier))
-                if index.isMultiple(of: 64) { await Task.yield() }
-            }
-            let snapshot = keys
-            let sorted = await Task.detached(priority: .utility) {
-                snapshot.sorted {
-                    if $0.date != $1.date { return $0.date > $1.date }
-                    if $0.modified != $1.modified { return $0.modified > $1.modified }
-                    return $0.id < $1.id
-                }.map(\.asset)
-            }.value
-            guard generation == orderGeneration, !Task.isCancelled else { return }
-            captureOrder[gallery.id] = sorted
-            completedOrderGeneration[gallery.id] = generation
-            CaptureDateIndex.shared.save()
+        let job: (id: UUID, task: Task<[PHAsset]?, Never>)
+        if let existing = indexing[gallery.id] {
+            job = existing
+        } else {
+            var capture = gallery
+            capture.sortOrder = .capture
+            let query = capture
+            job = (UUID(), Task.detached(priority: .utility) {
+                guard await CaptureDateIndex.shared.waitForGrid() else { return nil }
+                // A large, unindexed album can take many sessions to finish.
+                // Resolve assets as they are read, not all before the first one.
+                let assets = GalleryVisitOrder.fetched(Self.backgroundPhotoResult(for: query))
+                guard !Task.isCancelled else { return nil }
+                await CaptureDateIndex.shared.prepare(assets)
+                guard !Task.isCancelled else { return nil }
+                let dates = await CaptureDateIndex.shared.snapshot()
+                return await assets.ordered(by: .capture, dates: dates)
+            })
+            indexing[gallery.id] = job
         }
-        indexing[gallery.id] = task
-        await task.value
-        if generation == orderGeneration { indexing[gallery.id] = nil }
+        let result = await job.task.value
+        guard generation == orderGeneration, indexing[gallery.id]?.id == job.id else {
+            return generation == orderGeneration && captureOrder[gallery.id] != nil
+        }
+        indexing[gallery.id] = nil
+        guard let result else { return false }
+        captureOrder[gallery.id] = result
+        return true
     }
 
-    private func orderedAssets(for gallery: PunctumGallery) -> [PHAsset] {
+    private func orderedAssets(for gallery: PunctumGallery) -> GalleryVisitOrder {
         if let pinned = pinnedOrder[gallery.id] { return pinned }
-        if gallery.sortOrder != .sync, let ordered = captureOrder[gallery.id] { return ordered }
-        let result = photoResult(for: gallery)
-        var assets: [PHAsset] = []
-        result.enumerateObjects { asset, _, _ in assets.append(asset) }
-        return assets
+        if gallery.sortOrder != .sync, let ordered = captureOrder[gallery.id] { return .sorted(ordered) }
+        return .fetched(photoResult(for: gallery))
     }
 
-    func pinCaptureOrder(for gallery: PunctumGallery) { pinnedOrder[gallery.id] = orderedAssets(for: gallery) }
+    func pinCaptureOrder(for gallery: PunctumGallery) {
+        pinnedOrder[gallery.id] = orderedAssets(for: gallery)
+    }
+
+    func visitOrder(for gallery: PunctumGallery) async -> GalleryVisitOrder? {
+        if gallery.sortOrder == .capture, let ordered = captureOrder[gallery.id] {
+            return .sorted(ordered)
+        }
+        let source = await Self.fetchVisit(for: gallery)
+        guard !Task.isCancelled else { return nil }
+        guard gallery.sortOrder == .modified else { return source }
+        return await source.refiningModificationTies(dates: CaptureDateIndex.shared.snapshot())
+    }
+
+    func pin(_ visit: GalleryVisitOrder, for gallery: PunctumGallery) {
+        pinnedOrder[gallery.id] = visit
+    }
+
     func pinCaptureOrderAsync(for gallery: PunctumGallery) async {
         pinGeneration += 1
         let generation = pinGeneration
-        let assets: [PHAsset]
-        if gallery.sortOrder != .sync, let ordered = captureOrder[gallery.id], completedOrderGeneration[gallery.id] == orderGeneration {
-            assets = ordered
-        } else {
-            assets = await Self.fetchAssetsInBackground(for: gallery, priority: .userInitiated)
-        }
-        guard !Task.isCancelled, generation == pinGeneration else { return }
-        if gallery.sortOrder == .capture || gallery.sortOrder == .sync {
-            pinnedOrder[gallery.id] = assets
-            return
-        }
-        var keys: [(asset: PHAsset, capture: Date, modified: Date?, id: String)] = []
-        for (index, asset) in assets.enumerated() {
-            guard !Task.isCancelled, generation == pinGeneration else { return }
-            keys.append((asset, CaptureDateIndex.shared.date(for: asset), asset.modificationDate, asset.localIdentifier))
-            if index.isMultiple(of: 64) { await Task.yield() }
-        }
-        let snapshot = keys
-        let order = gallery.sortOrder
-        let sorted = await Task.detached(priority: .userInitiated) {
-            snapshot.sorted {
-                order.precedes(capture: $0.capture, modified: $0.modified, id: $0.id,
-                               capture: $1.capture, modified: $1.modified, id: $1.id)
-            }.map(\.asset)
-        }.value
-        guard !Task.isCancelled, generation == pinGeneration else { return }
-        pinnedOrder[gallery.id] = sorted
+        guard let visit = await visitOrder(for: gallery),
+              !Task.isCancelled, generation == pinGeneration else { return }
+        pin(visit, for: gallery)
     }
+
     func unpinCaptureOrder() { pinGeneration += 1; pinnedOrder.removeAll() }
 
-    nonisolated private static func fetchAssetsInBackground(
-        for gallery: PunctumGallery, priority: TaskPriority = .utility
-    ) async -> [PHAsset] {
-        await Task.detached(priority: priority) {
-            let result = Self.backgroundPhotoResult(for: gallery)
-            var items: [PHAsset] = []
-            result.enumerateObjects { asset, _, stop in
-                if Task.isCancelled { stop.pointee = true; return }
-                items.append(asset)
-            }
-            return items
-        }.value
+    nonisolated private static func fetchVisit(for gallery: PunctumGallery) async -> GalleryVisitOrder {
+        .fetched(backgroundPhotoResult(for: gallery))
+    }
+
+    func pauseIndexing(except activeID: String? = nil) {
+        for id in Array(indexing.keys) where id != activeID {
+            indexing.removeValue(forKey: id)?.task.cancel()
+        }
     }
 
     func invalidateCaptureOrder() {
         orderGeneration += 1
-        indexing.values.forEach { $0.cancel() }; indexing.removeAll()
-        // Keep the last coherent order until a fresh index is complete.
+        pauseIndexing()
+        // The currently browsed snapshot stays pinned until its replacement is ready.
+        // Drop large, unpinned PHAsset arrays away from the foreground frame.
+        let stale = captureOrder
+        captureOrder = [:]
+        if !stale.isEmpty {
+            Task.detached(priority: .utility) { withExtendedLifetime(stale) {} }
+        }
     }
 
-    func prepareThumbnail(_ photo: PhotoItem) async {
-        let size = photo.thumbnailTargetSize
-        if PhotoThumbnailCache.shared.image(for: photo.id, size: size) != nil { return }
-        let image: UIImage? = await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .exact
-            options.isNetworkAccessAllowed = true
-            PHImageManager.default().requestImage(for: photo.asset, targetSize: size, contentMode: .aspectFit, options: options) { image, _ in
-                continuation.resume(returning: image)
-            }
+    // Retain only an in-process history cursor. If Photos cannot validate it,
+    // prefer a fresh read to showing stale photos after missed notifications.
+    nonisolated static func changeCheckpoint(since token: PHPersistentChangeToken?) async
+        -> (token: PHPersistentChangeToken, needsRefresh: Bool) {
+        let library = PHPhotoLibrary.shared()
+        let current = library.currentChangeToken
+        guard let token, let changes = try? library.fetchPersistentChanges(since: token) else {
+            return (current, true)
         }
-        if let image { PhotoThumbnailCache.shared.store(image, for: photo.id, size: size) }
+        return (current, changes.makeIterator().next() != nil)
     }
 
     var authorizationStatus: PHAuthorizationStatus {
@@ -210,17 +194,7 @@ final class PhotoLibraryService {
         startIndex: Int,
         limit: Int
     ) -> PhotoPage {
-        let result = orderedAssets(for: gallery)
-        var photos: [PhotoItem] = []
-        photos.reserveCapacity(min(max(limit, 0), max(result.count - startIndex, 0)))
-        var index = max(startIndex, 0)
-        while index < result.count && photos.count < limit {
-            let asset = result[index]
-            index += 1
-            guard !excludedIDs.contains(asset.localIdentifier) else { continue }
-            photos.append(PhotoItem(asset: asset, name: "Photo"))
-        }
-        return PhotoPage(photos: photos, nextIndex: index, total: result.count)
+        orderedAssets(for: gallery).page(excluding: excludedIDs, start: startIndex, limit: limit)
     }
 
     func ensureKnownSizes(_ photos: [PhotoItem]) -> [PhotoItem] {
@@ -244,22 +218,16 @@ final class PhotoLibraryService {
         return result
     }
 
-    private func captureAssets(for gallery: PunctumGallery) -> [PHAsset] {
-        if let ordered = captureOrder[gallery.id] { return ordered }
-        var assets: [PHAsset] = []
-        var captureGallery = gallery
-        captureGallery.sortOrder = .capture
-        photoResult(for: captureGallery).enumerateObjects { asset, _, _ in assets.append(asset) }
-        return assets
-    }
-
     func latestPhotos(
         in gallery: PunctumGallery,
         limit: Int = 4,
         excluding excludedIDs: Set<String> = []
     ) -> [PhotoItem] {
-        captureAssets(for: gallery).filter { !excludedIDs.contains($0.localIdentifier) }
-            .prefix(limit).map { PhotoItem(asset: $0, name: "Photo") }
+        var capture = gallery
+        capture.sortOrder = .capture
+        let assets = captureOrder[gallery.id].map(GalleryVisitOrder.sorted)
+            ?? .fetched(photoResult(for: capture))
+        return assets.page(excluding: excludedIDs, start: 0, limit: limit).photos
     }
 
     func photoItems(localIdentifiers: [String]) -> [PhotoItem] {
@@ -286,36 +254,40 @@ final class PhotoLibraryService {
 
     func overview(
         for gallery: PunctumGallery,
-        excluding excludedIDs: Set<String> = []
+        excluding excludedIDs: Set<String> = [],
+        visit: GalleryVisitOrder? = nil
     ) async -> GalleryOverview? {
-        let assets: [PHAsset]
+        let assets: GalleryVisitOrder
         if let ordered = captureOrder[gallery.id] {
-            assets = ordered
+            assets = .sorted(ordered)
+        } else if gallery.sortOrder == .capture, let visit {
+            assets = visit
         } else {
-            var captureGallery = gallery
-            captureGallery.sortOrder = .capture
-            assets = await Self.fetchAssetsInBackground(for: captureGallery)
+            var capture = gallery
+            capture.sortOrder = .capture
+            assets = await Self.fetchVisit(for: capture)
         }
-        var count = 0
-        var oldest: Date?
-        var newest: Date?
-        var covers: [PhotoItem] = []
-        for (index, asset) in assets.enumerated() {
-            if index.isMultiple(of: 64) {
-                await Task.yield()
-                guard !Task.isCancelled else { return nil }
-            }
-            guard !excludedIDs.contains(asset.localIdentifier) else { continue }
-            count += 1
-            let date = CaptureDateIndex.shared.date(for: asset)
-            oldest = min(oldest ?? date, date)
-            newest = max(newest ?? date, date)
-            if covers.count < 4 { covers.append(PhotoItem(asset: asset, name: "Photo")) }
+        let dates = await CaptureDateIndex.shared.snapshot()
+        return await assets.overview(for: gallery, excluding: excludedIDs, dates: dates)
+    }
+
+    // Gallery visits pin immutable PHAssets. Fetch only the requested identifier
+    // to see edits made in Photos without reloading the photo or the album.
+    func favoriteValue(for id: String) async -> Bool? {
+        guard authorizationStatus == .authorized || authorizationStatus == .limited else { return nil }
+        return await photoItemsAsync(localIdentifiers: [id]).first?.asset.isFavorite
+    }
+
+    func setFavorite(_ value: Bool, for id: String) async throws {
+        guard authorizationStatus == .authorized || authorizationStatus == .limited,
+              let asset = await photoItemsAsync(localIdentifiers: [id]).first?.asset else {
+            throw PhotoLibraryError.favoriteUnavailable
         }
-        return GalleryOverview(
-            gallery: gallery, count: count,
-            timeSpan: PunctumFormatting.timeSpan(oldest: oldest, newest: newest), covers: covers
-        )
+        guard asset.isFavorite != value else { return }
+        guard asset.canPerform(.properties) else { throw PhotoLibraryError.favoriteReadOnly }
+        try await performChanges(fallback: .favoriteFailed) {
+            PHAssetChangeRequest(for: asset).isFavorite = value
+        }
     }
 
     func delete(_ photo: PhotoItem) async throws {
@@ -542,7 +514,9 @@ final class PhotoLibraryService {
         options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
         options.includeHiddenAssets = false
         // With no sort descriptors, regular albums retain their stored custom order.
-        if gallery.sortOrder != .sync {
+        if gallery.sortOrder == .modified {
+            options.sortDescriptors = [NSSortDescriptor(key: "modificationDate", ascending: false)]
+        } else if gallery.sortOrder == .capture {
             options.sortDescriptors = [
                 NSSortDescriptor(key: "creationDate", ascending: false),
                 NSSortDescriptor(key: "modificationDate", ascending: false),
@@ -643,6 +617,203 @@ private final class LivePhotoContinuationGate: @unchecked Sendable {
     }
 }
 
+// A PhotoKit result is an immutable snapshot. Only resolve the current page
+// and any group of equal modification dates that crosses its boundary.
+enum GalleryVisitOrder: RandomAccessCollection {
+    case fetched(PHFetchResult<PHAsset>)
+    case sorted([PHAsset])
+    case modified(ModificationOrder)
+
+    var startIndex: Int { 0 }
+    var endIndex: Int {
+        switch self {
+        case .fetched(let result): return result.count
+        case .sorted(let items): return items.count
+        case .modified(let order): return order.source.count
+        }
+    }
+    subscript(index: Int) -> PHAsset {
+        switch self {
+        case .fetched(let result): return result.object(at: index)
+        case .sorted(let items): return items[index]
+        case .modified(let order): return order[index]
+        }
+    }
+
+    /// The source is fetched in descending modification order. Nil dates sort
+    /// together at an end, but our fallback (capture date) can place them anywhere.
+    func refiningModificationTies(dates: CaptureDateIndex.Snapshot) async -> GalleryVisitOrder? {
+        guard !Task.isCancelled else { return nil }
+        guard !isEmpty else { return self }
+        if first?.modificationDate == nil || last?.modificationDate == nil {
+            guard let all = await ordered(by: .modified, dates: dates) else { return nil }
+            return .sorted(all)
+        }
+        return .modified(ModificationOrder(source: self, dates: dates))
+    }
+
+    // Photos sets a shared modification time on some batch imports. Resolve
+    // ties with the same EXIF snapshot and ID rule as the full sort. Cache
+    // just the current group so paging through it does not repeatedly sort it.
+    final class ModificationOrder {
+        fileprivate let source: GalleryVisitOrder
+        private let dates: CaptureDateIndex.Snapshot
+        private let lock = NSLock()
+        private var range = 0..<0
+        private var group: [PHAsset] = []
+
+        fileprivate init(source: GalleryVisitOrder, dates: CaptureDateIndex.Snapshot) {
+            self.source = source
+            self.dates = dates
+        }
+
+        subscript(index: Int) -> PHAsset {
+            lock.withLock {
+                if range.contains(index) { return group[index - range.lowerBound] }
+                let item = source[index]
+                let stamp = item.modificationDate
+                var start = index, end = index + 1
+                while start > 0 && source[start - 1].modificationDate == stamp { start -= 1 }
+                while end < source.endIndex && source[end].modificationDate == stamp { end += 1 }
+                guard end - start > 1 else { return item }
+                range = start..<end
+                group = source[range].map { ($0, dates.date(for: $0), $0.localIdentifier) }
+                    .sorted {
+                        PhotoSortOrder.modified.precedes(capture: $0.1, modified: stamp, id: $0.2,
+                                                         capture: $1.1, modified: stamp, id: $1.2)
+                    }.map(\.0)
+                return group[index - start]
+            }
+        }
+    }
+
+    func page(excluding excluded: Set<String>, start: Int, limit: Int) -> PhotoPage {
+        var result: [PhotoItem] = []
+        var cursor = Swift.max(0, start)
+        let total = endIndex
+        result.reserveCapacity(Swift.min(Swift.max(0, limit), Swift.max(0, total - cursor)))
+        while cursor < total, result.count < limit {
+            let asset = self[cursor]
+            cursor += 1
+            if !excluded.isEmpty, excluded.contains(asset.localIdentifier) { continue }
+            result.append(PhotoItem(asset: asset, name: "Photo"))
+        }
+        return PhotoPage(photos: result, nextIndex: cursor, total: total)
+    }
+
+    // Match the loaded prefix on a background executor. Keep the exact visible
+    // array if only the unloaded tail changed. Still commit the new paging cursor.
+    func comparing(_ current: [PhotoItem], excluding excluded: Set<String>, limit: Int) async -> PageUpdate? {
+        let total = endIndex
+        var cursor = 0
+        var matched = 0
+        while cursor < total, matched < limit {
+            if cursor.isMultiple(of: 128), Task.isCancelled { return nil }
+            let asset = self[cursor]
+            cursor += 1
+            if !excluded.isEmpty, excluded.contains(asset.localIdentifier) { continue }
+            guard matched < current.count, Self.sameVersion(current[matched].asset, asset) else {
+                return replacement(current, excluding: excluded, limit: limit)
+            }
+            matched += 1
+        }
+        if matched != current.count { return replacement(current, excluding: excluded, limit: limit) }
+        return PageUpdate(replacement: nil, nextIndex: cursor, total: total)
+    }
+
+    static func sameVersion(_ old: PHAsset, _ new: PHAsset) -> Bool {
+        old === new || (old.localIdentifier == new.localIdentifier &&
+            old.modificationDate == new.modificationDate && old.creationDate == new.creationDate &&
+            old.pixelWidth == new.pixelWidth && old.pixelHeight == new.pixelHeight)
+    }
+
+    private func replacement(_ current: [PhotoItem], excluding excluded: Set<String>, limit: Int) -> PageUpdate? {
+        guard !Task.isCancelled else { return nil }
+        let fresh = page(excluding: excluded, start: 0, limit: limit)
+        guard !Task.isCancelled else { return nil }
+        // Only a locally resolved dimension must survive a new PhotoKit snapshot.
+        // Normal assets need no second dictionary of every previously loaded item.
+        var resolved: [String: PhotoItem] = [:]
+        for item in current where item.resolvedWidth != nil || item.resolvedHeight != nil {
+            resolved[item.id] = item
+        }
+        var items = fresh.photos
+        if !resolved.isEmpty {
+            for index in items.indices {
+                if let old = resolved[items[index].id], Self.sameVersion(old.asset, items[index].asset) {
+                    items[index] = old
+                }
+            }
+        }
+        return PageUpdate(replacement: items, nextIndex: fresh.nextIndex, total: fresh.total)
+    }
+
+    struct PageUpdate {
+        let replacement: [PhotoItem]?
+        let nextIndex: Int
+        let total: Int
+    }
+
+    func ordered(by sort: PhotoSortOrder, dates: CaptureDateIndex.Snapshot) async -> [PHAsset]? {
+        var keys: [(asset: PHAsset, capture: Date, modified: Date?, id: String)] = []
+        keys.reserveCapacity(count)
+        for index in indices {
+            if index.isMultiple(of: 128), Task.isCancelled { return nil }
+            let asset = self[index]
+            keys.append((asset, dates.date(for: asset), asset.modificationDate, asset.localIdentifier))
+        }
+        guard !Task.isCancelled else { return nil }
+        keys.sort {
+            sort.precedes(capture: $0.capture, modified: $0.modified, id: $0.id,
+                          capture: $1.capture, modified: $1.modified, id: $1.id)
+        }
+        return Task.isCancelled ? nil : keys.map(\.asset)
+    }
+
+    // Overview fetches are always in capture order. A fresh library with no
+    // EXIF overrides can use the two ends of the creation-date sort directly.
+    // Missing dates, pending overrides or exclusions still require a scan.
+    func overview(for gallery: PunctumGallery, excluding excluded: Set<String>,
+                  dates: CaptureDateIndex.Snapshot) async -> GalleryOverview? {
+        guard !Task.isCancelled else { return nil }
+        if excluded.isEmpty {
+            let ordered: Bool
+            switch self {
+            case .sorted: ordered = true
+            case .modified: ordered = false
+            case .fetched(let result):
+                ordered = dates.entries.isEmpty && result.lastObject?.creationDate != nil
+                    && result.firstObject?.creationDate != nil
+            }
+            if ordered {
+                return GalleryOverview(gallery: gallery, count: self.count,
+                    timeSpan: PunctumFormatting.timeSpan(oldest: last.map(dates.date),
+                                                         newest: first.map(dates.date)),
+                    covers: prefix(4).map { PhotoItem(asset: $0, name: "Photo") })
+            }
+        }
+        var count = 0
+        var covers: [PhotoItem] = []
+        var oldest: Date?
+        var newest: Date?
+        let largeAlbum = self.count > 1_024
+        for index in indices {
+            if index.isMultiple(of: 128), Task.isCancelled { return nil }
+            if largeAlbum, index.isMultiple(of: 512),
+               !(await CaptureDateIndex.shared.waitForGrid()) { return nil }
+            let asset = self[index]
+            if !excluded.isEmpty, excluded.contains(asset.localIdentifier) { continue }
+            count += 1
+            let date = dates.date(for: asset)
+            oldest = Swift.min(oldest ?? date, date)
+            newest = Swift.max(newest ?? date, date)
+            if covers.count < 4 { covers.append(PhotoItem(asset: asset, name: "Photo")) }
+        }
+        return GalleryOverview(gallery: gallery, count: count,
+            timeSpan: PunctumFormatting.timeSpan(oldest: oldest, newest: newest), covers: covers)
+    }
+}
+
 struct PhotoPage {
     let photos: [PhotoItem]
     let nextIndex: Int
@@ -652,6 +823,9 @@ struct PhotoPage {
 enum PhotoLibraryError: LocalizedError {
     case deleteFailed
     case moveFailed
+    case favoriteUnavailable
+    case favoriteReadOnly
+    case favoriteFailed
     case dataUnavailable
     case imageUnavailable
     case saveFailed
@@ -660,6 +834,9 @@ enum PhotoLibraryError: LocalizedError {
         switch self {
         case .deleteFailed: return "照片未能移入系统相册的最近删除"
         case .moveFailed: return "照片未能移动到目标图集"
+        case .favoriteUnavailable: return "无法访问这张照片，请检查相册权限"
+        case .favoriteReadOnly: return "这张照片不支持修改收藏"
+        case .favoriteFailed: return "未能更新收藏，请稍后重试"
         case .dataUnavailable: return "无法读取照片原始文件"
         case .imageUnavailable: return "无法读取照片画面"
         case .saveFailed: return "无法保存到系统相册"

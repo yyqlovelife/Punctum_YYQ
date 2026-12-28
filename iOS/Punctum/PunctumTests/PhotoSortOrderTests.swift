@@ -134,6 +134,8 @@ extension PhotoSortOrderTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         try await Task.sleep(for: .milliseconds(100))
+        // Screenshot encoding is not part of the display interval.
+        let presented = ContinuousClock.now
         model.transientMessage = GalleryViewModel.photoSortHint
         try await Task.sleep(for: .milliseconds(150))
         host.view.layoutIfNeeded()
@@ -144,9 +146,9 @@ extension PhotoSortOrderTests {
         attachment.name = "Three-mode sorting hint"
         attachment.lifetime = .keepAlways
         add(attachment)
-        try await Task.sleep(for: .milliseconds(3050))
+        try await Task.sleep(until: presented + .milliseconds(3200), clock: .continuous)
         XCTAssertEqual(model.transientMessage, GalleryViewModel.photoSortHint, "Hint stays visible past the old two-second duration")
-        try await Task.sleep(for: .milliseconds(1100))
+        try await Task.sleep(until: presented + .milliseconds(4300), clock: .continuous)
         XCTAssertNil(model.transientMessage, "Hint expires after four seconds")
 
         model.transientMessage = GalleryViewModel.photoSortHint
@@ -179,6 +181,8 @@ extension PhotoSortOrderTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         try await Task.sleep(for: .milliseconds(100))
+        // Screenshot encoding is not part of the display interval.
+        let presented = ContinuousClock.now
         model.transientMessage = GalleryViewModel.photoSortHint
         try await Task.sleep(for: .milliseconds(150))
         host.view.layoutIfNeeded()
@@ -189,9 +193,9 @@ extension PhotoSortOrderTests {
         attachment.name = "Three-mode sorting hint"
         attachment.lifetime = .keepAlways
         add(attachment)
-        try await Task.sleep(for: .milliseconds(3050))
+        try await Task.sleep(until: presented + .milliseconds(3200), clock: .continuous)
         XCTAssertEqual(model.transientMessage, GalleryViewModel.photoSortHint)
-        try await Task.sleep(for: .milliseconds(1100))
+        try await Task.sleep(until: presented + .milliseconds(4300), clock: .continuous)
         XCTAssertNil(model.transientMessage)
         model.transientMessage = GalleryViewModel.photoSortHint
         model.detailIndex = 0
@@ -242,6 +246,16 @@ extension PhotoSortOrderTests {
                 try await Task.sleep(for: .milliseconds(20))
             }
             XCTAssertEqual(Set(model.photos.map(\.id)), Set(ids))
+            var republished = 0
+            let observer = model.$photos.dropFirst().sink { _ in republished += 1 }
+            defer { observer.cancel() }
+            for _ in 0..<3 {
+                model.appDidEnterBackground()
+                model.appDidBecomeActive()
+                model.appDidBecomeActive()
+                try await Task.sleep(for: .milliseconds(380))
+            }
+            XCTAssertEqual(republished, 0, "An unchanged visit must not recreate the visible list")
             let collection = try XCTUnwrap(PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumID], options: nil).firstObject)
             let removed = PHAsset.fetchAssets(withLocalIdentifiers: [ids[1]], options: nil)
             model.appDidEnterBackground()
@@ -257,9 +271,29 @@ extension PhotoSortOrderTests {
             }
             XCTAssertEqual(Set(model.photos.map(\.id)), Set([ids[0], ids[2]]))
             XCTAssertFalse(model.isLoading)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(republished, 1, "A removal and duplicate foreground signals need one new list")
             let target = try XCTUnwrap(model.photos.first)
             model.openDetail(photoID: target.id, in: albumID, metadata: PhotoMetadata(), entryVisibleIDs: [])
             XCTAssertEqual(model.photos[try XCTUnwrap(model.detailIndex)].id, target.id)
+            model.revealDetail()
+            model.appDidEnterBackground()
+            let updatedCollection = try XCTUnwrap(PHAssetCollection.fetchAssetCollections(
+                withLocalIdentifiers: [albumID], options: nil).firstObject)
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest(for: updatedCollection)?.addAssets(removed)
+            }
+            model.appDidBecomeActive()
+            try await Task.sleep(for: .milliseconds(550))
+            XCTAssertEqual(model.photos.count, 2, "A resumed detail visit must not shift under the user's finger")
+            XCTAssertEqual(model.photos[try XCTUnwrap(model.detailIndex)].id, target.id)
+            model.closeDetail(pendingPhotos: [], viewedID: target.id, fallbackIndex: 0)
+            for _ in 0..<100 {
+                if model.photos.count == 3 { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(Set(model.photos.map(\.id)), Set(ids), "Apply the pending update on return")
+            XCTAssertEqual(republished, 2)
         }
         #else
         throw XCTSkip("PhotoKit fixture mutation is simulator-only")

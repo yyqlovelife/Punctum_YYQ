@@ -1,6 +1,5 @@
 import Foundation
 import Photos
-import UIKit
 
 struct PunctumGallery: Identifiable, Codable, Equatable, Hashable {
     let id: String
@@ -50,6 +49,7 @@ struct GalleryOverview: Identifiable {
     let timeSpan: String
     var covers: [PhotoItem]
     var postcardCoverPath: String? = nil
+    var filmCoverPath: String? = nil
     var ticketCoverPath: String? = nil
     var ticketDominantColorARGB: UInt32? = nil
     var ticketColorVersion: Int = 0
@@ -62,6 +62,7 @@ struct GalleryOverviewSnapshot: Codable {
     let timeSpan: String
     let coverAssetIDs: [String]
     let postcardCoverPath: String?
+    let filmCoverPath: String?
     let ticketCoverPath: String?
     let ticketDominantColorARGB: UInt32?
     let ticketColorVersion: Int
@@ -89,15 +90,6 @@ struct PhotoItem: Identifiable, Hashable {
     var aspectRatio: CGFloat {
         guard hasKnownSize else { return 0 }
         return CGFloat(width) / CGFloat(height)
-    }
-
-    var thumbnailTargetSize: CGSize {
-        let maxEdge: CGFloat = min(900, max(360, UIScreen.main.bounds.width * UIScreen.main.scale / 2))
-        guard hasKnownSize else { return CGSize(width: maxEdge, height: maxEdge) }
-        if aspectRatio >= 1 {
-            return CGSize(width: maxEdge, height: (maxEdge / aspectRatio).rounded())
-        }
-        return CGSize(width: (maxEdge * aspectRatio).rounded(), height: maxEdge)
     }
 
     static func == (lhs: PhotoItem, rhs: PhotoItem) -> Bool {

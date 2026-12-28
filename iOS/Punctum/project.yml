@@ -28,6 +28,16 @@ targets:
         buildPhase: resources
       - path: ../../app/src/main/res/font/newsreader_semibold.ttf
         buildPhase: resources
+      - path: ../../app/src/main/res/drawable-nodpi/film120_frame.png
+        buildPhase: resources
+      - path: ../../app/src/main/res/drawable-nodpi/film120_digits.png
+        buildPhase: resources
+      - path: ../../app/src/main/res/drawable-nodpi/film_label_paper_texture.png
+        buildPhase: resources
+      - path: ../../app/src/main/res/font/averia_serif_libre_regular.ttf
+        buildPhase: resources
+      - path: ../../app/src/main/assets/licenses/AveriaSerifLibre-OFL.txt
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chessyyq.punctum

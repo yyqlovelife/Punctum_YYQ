@@ -10,6 +10,7 @@ private final class IdentityAsset: PHAsset, @unchecked Sendable {
     override var localIdentifier: String { identifier }
     override var pixelWidth: Int { 120 }
     override var pixelHeight: Int { 80 }
+    override var modificationDate: Date? { nil }
 }
 
 @MainActor private final class IdentityFixture: ObservableObject {
@@ -75,12 +76,13 @@ final class GalleryPhotoIdentityTests: XCTestCase {
     }
     @MainActor func testImageLoaderCannotShowPreviousAssetDuringReuse() {
         let items = photos(2), red = solidImage(.red)
-        PhotoThumbnailCache.shared.store(red, for: items[0].id, size: items[0].thumbnailTargetSize)
+        let size = CGSize(width: 120, height: 80)
+        PhotoThumbnailCache.shared.store(red, for: items[0].id, size: size)
         let loader = PhotoImageLoader()
-        loader.load(asset: items[0].asset, targetSize: items[0].thumbnailTargetSize)
+        loader.load(asset: items[0].asset, targetSize: size, grid: true)
         XCTAssertTrue(loader.image(for: items[0].id) === red)
         XCTAssertNil(loader.image(for: items[1].id))
-        loader.load(asset: items[1].asset, targetSize: items[1].thumbnailTargetSize)
+        loader.load(asset: items[1].asset, targetSize: size, grid: true)
         XCTAssertNil(loader.image)
         XCTAssertNil(loader.image(for: items[0].id))
         loader.cancel()
@@ -89,7 +91,7 @@ final class GalleryPhotoIdentityTests: XCTestCase {
         let items = photos(8)
         let colors: [UIColor] = [.red, .green, .blue, .yellow, .magenta, .cyan, .orange, .purple]
         for (photo, color) in zip(items, colors) {
-            PhotoThumbnailCache.shared.store(solidImage(color), for: photo.id, size: photo.thumbnailTargetSize)
+            PhotoThumbnailCache.shared.store(solidImage(color), for: photo.id, size: CGSize(width: 120, height: 80))
         }
         let fixture = IdentityFixture(Array(items.prefix(6)))
         let (host, window) = host(fixture); defer { window.isHidden = true }
@@ -365,5 +367,108 @@ extension GalleryPhotoIdentityTests {
             XCTAssertNil(presenter.presentedViewController, "No invisible modal may block the list")
             XCTAssertFalse(model.isDeletingPhotos)
         }
+    }
+}
+
+// No originals or simulator imports needed for the large-library stress workload.
+private final class ResumeAsset: PHAsset, @unchecked Sendable {
+    private let identifier: String
+    private let captured: Date
+    private let modified: Date?
+    private let requireWorker: Bool
+    init(_ index: Int, edit: Int? = nil, requireWorker: Bool = false) {
+        self.requireWorker = requireWorker
+        identifier = "resume-\(index)"
+        captured = Date(timeIntervalSince1970: Double(50_000 - index) * 3600)
+        modified = edit.map { Date(timeIntervalSince1970: Double($0) * 3600) }
+        super.init()
+    }
+    override var localIdentifier: String { identifier }
+    override var creationDate: Date? {
+        if requireWorker { XCTAssertFalse(Thread.isMainThread, "Asset scan reached the UI thread") }
+        return captured
+    }
+    override var modificationDate: Date? { modified }
+    override var pixelWidth: Int { 120 }
+    override var pixelHeight: Int { 80 }
+}
+
+extension GalleryPhotoIdentityTests {
+    @MainActor func testLargeVisitResumeDoesNotRepublishOrDropTail() async throws {
+        let gallery = PunctumGallery(id: "bench", displayName: "bench")
+        let dates = CaptureDateIndex.Snapshot(entries: [:])
+        let assets: [PHAsset] = (0..<50_000).map { ResumeAsset($0) }
+        let input = assets.map { PhotoItem(asset: $0, name: "Photo") }
+        let visit = GalleryVisitOrder.sorted(assets)
+        var times: [Double] = []
+        for _ in 0..<5 {
+            let t = CFAbsoluteTimeGetCurrent()
+            let rows = GalleryPhotoRow.rows(from: input)
+            XCTAssertEqual(rows.count, 25_000)
+            XCTAssertEqual(rows[2].photos.first?.id, input[4].id)
+            times.append((CFAbsoluteTimeGetCurrent() - t) * 1000)
+        }
+        let t = CFAbsoluteTimeGetCurrent()
+        let overview = await visit.overview(for: gallery, excluding: [], dates: dates)
+        print("PunctumBench 50k rows-ms \(times.sorted()[2]) overview-ms \((CFAbsoluteTimeGetCurrent()-t)*1000)")
+        XCTAssertEqual(overview?.count, 50_000)
+        XCTAssertEqual(overview?.covers.map(\.id), Array(input.prefix(4)).map(\.id))
+        XCTAssertEqual(overview?.timeSpan, PunctumFormatting.timeSpan(oldest: assets.last?.creationDate, newest: assets.first?.creationDate))
+        let head = Array(input.prefix(80))
+        for _ in 0..<20 {
+            let result = await visit.comparing(head, excluding: [], limit: 80)
+            XCTAssertNil(result?.replacement)
+            XCTAssertEqual(result?.nextIndex, 80)
+        }
+        let full = await visit.comparing(input, excluding: [], limit: input.count)
+        XCTAssertNil(full?.replacement)
+        XCTAssertEqual(full?.total, 50_000)
+        let newTail = GalleryVisitOrder.sorted(Array(assets.dropLast()))
+        let change = await newTail.comparing(head, excluding: [], limit: 80)
+        XCTAssertEqual(change?.total, 49_999)
+        XCTAssertNil(change?.replacement)
+        XCTAssertEqual(newTail.page(excluding: [], start: 80, limit: 80).photos.first?.id, input[80].id)
+    }
+
+    @MainActor func testLargeEditedSortRunsOffMainActorAndHonorsEXIF() async throws {
+        let assets: [PHAsset] = (0..<50_000).map { ResumeAsset($0, edit: $0, requireWorker: $0 == 1) }
+        let visit = GalleryVisitOrder.sorted(assets)
+        let indexed = CaptureDateIndex.Snapshot(entries: [
+            "resume-2": .init(modification: assets[2].modificationDate, capture: Date.distantFuture),
+            "resume-3": .init(modification: .distantPast, capture: Date.distantFuture)
+        ])
+        let edited = await visit.ordered(by: .modified, dates: indexed)
+        XCTAssertEqual(edited?.count, 50_000)
+        XCTAssertEqual(edited?.first?.localIdentifier, "resume-49999")
+        let capture = await visit.ordered(by: .capture, dates: indexed)
+        XCTAssertEqual(capture?.prefix(3).map(\.localIdentifier), ["resume-2", "resume-0", "resume-1"])
+    }
+
+    @MainActor func testLargeVisitDeletionExclusionsAndEditVersions() async throws {
+        let assets: [PHAsset] = (0..<50_000).map { ResumeAsset($0) }
+        let visit = GalleryVisitOrder.sorted(assets)
+        let dates = CaptureDateIndex.Snapshot(entries: [:])
+        let original = visit.page(excluding: [], start: 0, limit: 8_000).photos
+        let deleted: Set<String> = ["resume-0", "resume-17", "resume-49999"]
+        let change = await visit.comparing(original, excluding: deleted, limit: original.count)
+        let update = try XCTUnwrap(change)
+        let visible = try XCTUnwrap(update.replacement)
+        XCTAssertEqual(visible.count, original.count)
+        XCTAssertEqual(update.nextIndex, 8002)
+        XCTAssertTrue(deleted.isDisjoint(with: visible.map(\.id)))
+        let next = visit.page(excluding: deleted, start: update.nextIndex, limit: 80)
+        XCTAssertEqual(next.photos.first?.id, "resume-8002")
+        let overview = await visit.overview(for: .init(id: "mock", displayName: "mock"), excluding: deleted, dates: dates)
+        XCTAssertEqual(overview?.count, 49_997)
+        XCTAssertEqual(overview?.covers.first?.id, "resume-1")
+        let edited = ResumeAsset(2, edit: 100_000)
+        let changedAssets: [PHAsset] = [assets[0], assets[1], edited, assets[3]]
+        let modified = GalleryVisitOrder.sorted(changedAssets)
+        let editResult = await modified.comparing(Array(original.prefix(4)), excluding: [], limit: 4)
+        XCTAssertTrue(editResult?.replacement?[2].asset === edited)
+        let sorted = await modified.ordered(by: .modified, dates: dates)
+        XCTAssertEqual(sorted?.first?.localIdentifier, "resume-2")
+        let restored = await modified.ordered(by: .capture, dates: dates)
+        XCTAssertEqual(restored?.map(\.localIdentifier), changedAssets.map(\.localIdentifier))
     }
 }

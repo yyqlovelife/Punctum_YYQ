@@ -3,6 +3,7 @@ import UIKit
 
 struct GalleryCoverAssets {
     let postcardCoverPath: String?
+    let filmCoverPath: String?
     let ticketCoverPath: String?
     let ticketDominantColorARGB: UInt32?
     let ticketColorVersion: Int
@@ -28,6 +29,7 @@ final class GalleryImageCache {
         guard let first = covers.first else {
             return GalleryCoverAssets(
                 postcardCoverPath: nil,
+                filmCoverPath: nil,
                 ticketCoverPath: nil,
                 ticketDominantColorARGB: nil,
                 ticketColorVersion: Self.ticketColorVersion
@@ -36,6 +38,7 @@ final class GalleryImageCache {
 
         let key = cacheKey(galleryID: galleryID, covers: covers)
         let postcardURL = cacheDirectory.appendingPathComponent("\(key)-postcard.jpg")
+        let filmURL = cacheDirectory.appendingPathComponent("\(key)-film120-v1.jpg")
         let ticketURL = cacheDirectory.appendingPathComponent("\(key)-ticket.jpg")
 
         let ticketImage: UIImage?
@@ -52,44 +55,48 @@ final class GalleryImageCache {
             return ticketImage.flatMap(Self.dominantColorARGB)
         }.value
 
-        if !fileManager.fileExists(atPath: postcardURL.path) {
-            var images: [UIImage] = []
+        let makePostcard = !fileManager.fileExists(atPath: postcardURL.path)
+        let makeFilm = !fileManager.fileExists(atPath: filmURL.path)
+        if makePostcard || makeFilm {
+            var images: [UIImage?] = []
             for cover in covers.prefix(4) {
-                if let image = await requestImage(
-                    for: cover.asset,
-                    targetSize: CGSize(width: 520, height: 520)
-                ) {
-                    images.append(image)
-                }
+                if Task.isCancelled { break }
+                images.append(await requestImage(for: cover.asset, targetSize: CGSize(width: 520, height: 520)))
             }
-            await Task.detached(priority: .utility) {
-                if let collage = Self.makePostcardCollage(images: images),
-                   let data = collage.jpegData(compressionQuality: 0.92) {
-                    try? data.write(to: postcardURL, options: .atomic)
-                }
-            }.value
+            let ids = covers.prefix(4).map(\.id)
+            if !Task.isCancelled {
+                await Task.detached(priority: .utility) { [images] in
+                    // A missing iCloud frame must neither shift the numbers nor poison the disk cache.
+                    if makeFilm, images.allSatisfy({ $0 != nil }),
+                       let data = Film120.render(images: images, ids: ids).jpegData(compressionQuality: 0.97) {
+                        try? data.write(to: filmURL, options: .atomic)
+                    }
+                    if makePostcard, let collage = Self.makePostcardCollage(images: images.compactMap { $0 }),
+                       let data = collage.jpegData(compressionQuality: 0.92) {
+                        try? data.write(to: postcardURL, options: .atomic)
+                    }
+                }.value
+            }
         }
 
         return GalleryCoverAssets(
             postcardCoverPath: validPath(postcardURL),
+            filmCoverPath: validPath(filmURL),
             ticketCoverPath: validPath(ticketURL),
             ticketDominantColorARGB: ticketColor,
             ticketColorVersion: Self.ticketColorVersion
         )
     }
 
-    func startCaching(_ photos: [PhotoItem], targetSize: CGSize) {
-        manager.startCachingImages(
-            for: photos.map(\.asset),
-            targetSize: targetSize,
-            contentMode: .aspectFit,
-            options: imageRequestOptions()
-        )
-    }
-
     func isValidCacheFile(_ path: String?) -> Bool {
         guard let path else { return false }
         return fileManager.fileExists(atPath: path)
+    }
+
+    func matchesFilm(_ path: String?, galleryID: String, covers: [PhotoItem]) -> Bool {
+        guard let path, !covers.isEmpty else { return false }
+        let expected = "\(cacheKey(galleryID: galleryID, covers: covers))-film120-v1.jpg"
+        return URL(fileURLWithPath: path).lastPathComponent == expected && isValidCacheFile(path)
     }
 
     private func requestImage(for asset: PHAsset, targetSize: CGSize) async -> UIImage? {
@@ -151,7 +158,7 @@ final class GalleryImageCache {
         }
     }
 
-    nonisolated private static func drawCenterCrop(_ image: UIImage, in rect: CGRect, context: CGContext) {
+    nonisolated static func drawCenterCrop(_ image: UIImage, in rect: CGRect, context: CGContext) {
         guard image.size.width > 0, image.size.height > 0 else { return }
         let scale = max(rect.width / image.size.width, rect.height / image.size.height)
         let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
