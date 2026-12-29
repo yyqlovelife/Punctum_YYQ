@@ -3,12 +3,24 @@ package com.punctum.gallery.ui
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.punctum.gallery.model.Photo
+import kotlin.math.abs
 
 internal enum class DetailCaptionLayout { ORIGINAL, SQUARE, PORTRAIT, LANDSCAPE }
 
 // Keep the photo, motion overlay and gesture bounds on the same origin.
 internal fun DetailCaptionLayout.alignPhotoToTop(aspect: Float): Boolean =
     aspect < 1f || this == DetailCaptionLayout.SQUARE
+
+// Some cameras round one dimension to a multiple of 8 or 16. Accept a 0.5%
+// deviation from 2:3, independently of the exact native 16:9 screen check.
+internal fun DetailCaptionLayout.isTwoByThree(width: Int, height: Int): Boolean =
+    this == DetailCaptionLayout.PORTRAIT && width > 0 && height > 0 &&
+        abs(3L * width - 2L * height) * 100L <= height
+
+// Keep the 3:4 height cap on other tall formats. The photo, Live overlay
+// and gestures all derive their bounds from this same fraction.
+internal fun DetailCaptionLayout.photoWidthFraction(aspect: Float, twoByThree: Boolean): Float =
+    if (this == DetailCaptionLayout.PORTRAIT && !twoByThree && aspect < 0.75f) aspect / 0.75f else 1f
 
 // A film border can make a square frame slightly taller or wider.
 private const val SQUARE_TOLERANCE_PERCENT = 2L

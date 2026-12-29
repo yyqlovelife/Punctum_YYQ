@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -51,22 +53,36 @@ internal fun portraitPlacement(
 }
 
 @Composable
-internal fun CompactPortraitCaption(page: DetailPage, modifier: Modifier, target: Modifier) {
+internal fun CompactPortraitCaption(page: DetailPage, modifier: Modifier, target: Modifier, twoByThree: Boolean) {
     val resources = LocalContext.current.resources
-    val navigation = WindowInsets.navigationBars.getBottom(LocalDensity.current)
-    val draw = remember(resources, page) { compactCaptionDrawing(resources, page) }
+    val density = LocalDensity.current
+    val navigation = WindowInsets.navigationBars.getBottom(density)
+    val original = remember(resources, page, twoByThree) {
+        if (twoByThree) null else compactCaptionDrawing(resources, page)
+    }
     val description = (listOfNotNull("No.${page.number}", page.caption.place, page.caption.date, page.caption.camera) +
         page.fields.map { (key, value) -> "$key $value" }).joinToString("\n")
     androidx.compose.foundation.layout.Box(modifier.semantics { contentDescription = description }.drawWithCache {
-        val lastVisibleY = if (navigation > 0) size.height - navigation - 6.dp.toPx() else null
-        onDrawBehind { draw(drawContext.canvas.nativeCanvas, size.width, lastVisibleY) }
+        val visible = (size.height - navigation).coerceAtLeast(0f)
+        val draw = original ?: compactCaptionDrawing(
+            resources, page, visible * PORTRAIT_DESIGN_WIDTH / size.width.coerceAtLeast(1f),
+        )
+        val lastVisibleY = if (!twoByThree && navigation > 0) visible - 6.dp.toPx() else null
+        onDrawBehind {
+            if (!twoByThree || visible > 0f) draw(drawContext.canvas.nativeCanvas, size.width, lastVisibleY)
+        }
     }) {
-        Spacer(Modifier.fillMaxWidth(0.55f).aspectRatio(0.55f * PORTRAIT_DESIGN_WIDTH / PORTRAIT_DESIGN_HEIGHT).then(target))
+        val hitArea = if (twoByThree) {
+            Modifier.fillMaxHeight().padding(bottom = with(density) { navigation.toDp() })
+        } else Modifier.aspectRatio(0.55f * PORTRAIT_DESIGN_WIDTH / PORTRAIT_DESIGN_HEIGHT)
+        Spacer(Modifier.fillMaxWidth(0.55f).then(hitArea).then(target))
     }
 }
 
 /** Baselines and ink edges from the approved 1440 × 2560 design, shared with original-pixel export. */
-internal fun compactCaptionDrawing(resources: Resources, page: DetailPage): (Canvas, Float, Float?) -> Unit {
+internal fun compactCaptionDrawing(
+    resources: Resources, page: DetailPage, screenHeight: Float? = null,
+): (Canvas, Float, Float?) -> Unit {
     val regular = resources.getFont(R.font.newsreader_regular)
     val semibold = resources.getFont(R.font.newsreader_semibold)
     val title = "No.${page.number}"
@@ -118,11 +134,11 @@ internal fun compactCaptionDrawing(resources: Resources, page: DetailPage): (Can
     val titleBase = top - bounds.top
     val rows = fields.map { (key, text) ->
         label.getTextBounds(key, 0, key.length, bounds)
-        val start = 836f - bounds.left
+        val bearing = bounds.left.toFloat()
         val room = 1337f - 836f - bounds.width() - 32f
         val fit = (room / value.measureText(text)).coerceAtMost(1f)
         value.getTextBounds(text, 0, text.length, bounds)
-        Triple(start, 1337f - bounds.right * fit, fit)
+        Triple(bearing, bounds.right * fit, fit)
     }
     val leftStep = ((leftHeight - 115f) / (lines.size - 1).coerceAtLeast(1)).coerceAtMost(55f)
     val leftBases = lines.indices.map { i ->
@@ -142,22 +158,48 @@ internal fun compactCaptionDrawing(resources: Resources, page: DetailPage): (Can
     val step = (rightHeight - 30f) / (count - 1).coerceAtLeast(1)
     val inkTop = minOf(top, center - rightHeight / 2)
     val inkBottom = maxOf(bottom + 1, center + rightHeight / 2)
+    // A saved print always uses the original 1440 × 640 artwork, independent of system bars.
+    fun TextPaint.ink(text: String, baseline: Float): PortraitRow {
+        getTextBounds(text, 0, text.length, bounds)
+        return PortraitRow(baseline, bounds.top.toFloat(), bounds.bottom.toFloat())
+    }
+    val left = screenHeight?.let { height ->
+        val measured = listOf(heading.ink(title, titleBase)) +
+            lines.mapIndexed { i, text -> caption.ink(text, leftBases[i]) }
+        fitPortraitColumn(measured, height).also {
+            heading.textSize *= it.scale
+            caption.textSize *= it.scale
+        }
+    }
+    val right = screenHeight?.let { height ->
+        val measured = fields.mapIndexed { i, (key, text) ->
+            val base = firstBase + i * step
+            val a = label.ink(key, base)
+            val b = value.ink(text, base)
+            PortraitRow(base, minOf(a.top, b.top), maxOf(a.bottom, b.bottom))
+        }
+        fitPortraitColumn(measured, height).also {
+            label.textSize *= it.scale
+            value.textSize *= it.scale
+        }
+    }
+    val rightScale = right?.scale ?: 1f
     return { canvas, width, lastVisibleY ->
         val placement = portraitPlacement(width, inkTop, inkBottom, lastVisibleY)
         canvas.save()
         canvas.translate(placement.left, placement.top)
         canvas.scale(placement.scale, placement.scale)
-        canvas.drawText(title, 100f, titleBase, heading)
+        canvas.drawText(title, 100f, left?.baselines?.first() ?: titleBase, heading)
         lines.forEachIndexed { i, text ->
             caption.textScaleX = leftFits[i]
-            canvas.drawText(text, 102f, leftBases[i], caption)
+            canvas.drawText(text, 102f, left?.baselines?.get(i + 1) ?: leftBases[i], caption)
         }
         fields.forEachIndexed { i, (key, text) ->
-            val (start, end, fit) = rows[i]
-            val y = firstBase + i * step
-            canvas.drawText(key, start, y, label)
+            val (bearing, extent, fit) = rows[i]
+            val y = right?.baselines?.get(i) ?: (firstBase + i * step)
+            canvas.drawText(key, 836f - bearing * rightScale, y, label)
             value.textScaleX = fit
-            canvas.drawText(text, end, y, value)
+            canvas.drawText(text, 1337f - extent * rightScale, y, value)
         }
         canvas.restore()
     }

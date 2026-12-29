@@ -2,13 +2,19 @@ package com.punctum.gallery.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -68,6 +74,42 @@ class CaptionWorkflowTest {
                     println("$name $field limits: i=$narrow W=$wide 雪=$chinese 🏔️=$emoji")
                 }
             }
+        }
+    }
+
+    @Test fun fullWidthPortraitKeepsTheVisibleLeftColumnEditable() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = PhotoCaptionStore(context)
+        val file = printTestFile(context, 1, 1200, 1800)
+        val photo = Photo(Uri.fromFile(file), file.name, 1200, 1800,
+            dateTaken = "2026.12.29", device = "X2D", fileSizeBytes = file.length())
+        val layout = detailCaptionLayout(true, photo.width, photo.height)
+        fun holdLeftColumn() {
+            compose.onNodeWithTag("caption-editor-target", useUnmergedTree = true)
+                .assertIsDisplayed().performTouchInput { longClick() }
+            compose.onNodeWithText("展示信息").assertIsDisplayed()
+        }
+        try {
+            compose.setContent {
+                PunctumTheme {
+                    val editor = rememberCaptionEditor(photo, "林芝", 17, enabled = true)
+                    val page = DetailPage(photo, 17, editor.text, layout, 360.dp, 100.dp, LocalDensity.current)
+                    CompactPortraitCaption(page, Modifier.width(360.dp).height(100.dp), editor.target,
+                        twoByThree = layout.isTwoByThree(photo.width, photo.height))
+                }
+            }
+            holdLeftColumn()
+            field("PLACE").performTextReplacement("拉萨")
+            compose.onNodeWithText("取消").performClick()
+            holdLeftColumn()
+            assertEquals("林芝", text("PLACE"))
+            field("PLACE").performTextReplacement("梅里 🏔️")
+            compose.onNodeWithText("确定").performClick()
+            compose.onNodeWithContentDescription("梅里 🏔️", substring = true).assertIsDisplayed()
+            assertEquals("梅里 🏔️", store.read(photo.uri).place)
+        } finally {
+            store.write(photo.uri, PhotoCaption())
+            file.delete()
         }
     }
 

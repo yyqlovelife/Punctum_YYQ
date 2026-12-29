@@ -814,7 +814,6 @@ private fun ImmersivePhoto(
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    val scrollState = rememberScrollState()
     val configuration = LocalConfiguration.current
     val screenWidth = configuration.screenWidthDp.dp
     val density = LocalDensity.current
@@ -844,8 +843,12 @@ private fun ImmersivePhoto(
     val pageWidth = if (compact || captionLayout == DetailCaptionLayout.SQUARE) {
         with(density) { hostView.width.toDp() }
     } else screenWidth
-    // Reserve the same caption space as a 3:4 print for taller portraits.
-    val insetWidth = if (compact && aspect < 0.75f) pageWidth * (aspect / 0.75f) else null
+    val twoByThree = captionLayout.isTwoByThree(photo.width, photo.height)
+    // A bounded page cannot inherit an offset from a previously scrollable window.
+    val scrollState = if (twoByThree) null else rememberScrollState()
+    fun scrollY() = scrollState?.value ?: 0
+    val widthFraction = captionLayout.photoWidthFraction(aspect, twoByThree)
+    val insetWidth = if (widthFraction < 1f) pageWidth * widthFraction else null
     val insetWidthPx = with(density) { insetWidth?.toPx() }
     val frameWidth = if (insetWidth == null) Modifier.fillMaxWidth() else Modifier.width(insetWidth)
     val imageHeight = (insetWidth ?: pageWidth) / aspect
@@ -897,13 +900,13 @@ private fun ImmersivePhoto(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(photo.uri, pinchEnabled, imageTopPx, imageBottomPx, insetWidthPx) {
+            .pointerInput(photo.uri, pinchEnabled, imageTopPx, imageBottomPx, insetWidthPx, scrollState) {
                 if (!pinchEnabled) return@pointerInput
                 val imageWidthPx = insetWidthPx ?: size.width.toFloat()
                 try {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val initialTop = imageTopPx - scrollState.value
+                        val initialTop = imageTopPx - scrollY()
                         val initialHeight = imageBottomPx - imageTopPx
                         val initialPose = photoZoom
                         val initialCenter = Offset(size.width / 2f, initialTop + initialHeight / 2f)
@@ -927,7 +930,7 @@ private fun ImmersivePhoto(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val pressed = event.changes.filter { it.pressed }
-                            val top = imageTopPx - scrollState.value
+                            val top = imageTopPx - scrollY()
                             val imageHeightPx = imageBottomPx - imageTopPx
                             val center = Offset(size.width / 2f, top + imageHeightPx / 2f)
                             if (!claimed && pressed.isNotEmpty()) {
@@ -1006,6 +1009,7 @@ private fun ImmersivePhoto(
                 imageTopPx,
                 imageBottomPx,
                 insetWidthPx,
+                scrollState,
             ) {
                 val inset = if (insetWidthPx == null) 0f else (size.width - insetWidthPx) / 2f
                 coroutineScope {
@@ -1013,7 +1017,7 @@ private fun ImmersivePhoto(
                     awaitEachGesture {
                         val thisGesture = ++gestureGeneration
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val scrollOffset = scrollState.value.toFloat()
+                        val scrollOffset = scrollY().toFloat()
                         val displayedImageBottom = imageBottomPx - scrollOffset
                         val startedInImage =
                             down.position.x in inset..(size.width - inset) &&
@@ -1115,7 +1119,7 @@ private fun ImmersivePhoto(
                     .then(frameWidth)
                     .aspectRatio(aspect)
                     .offset {
-                        IntOffset(0, (imageTopPx - scrollState.value).roundToInt())
+                        IntOffset(0, (imageTopPx - scrollY()).roundToInt())
                     }
                     .clipToBounds(),
             ) {
@@ -1139,7 +1143,9 @@ private fun ImmersivePhoto(
             modifier = Modifier
                 .fillMaxSize()
                 .detailNavigationGroup(photo.uri.toString())
-                .verticalScroll(scrollState, enabled = !pinchActive),
+                // A bounded column gives the compact caption exactly the pixels left by
+                // the measured photo. A scrolling column would supply infinite height.
+                .then(if (scrollState == null) Modifier else Modifier.verticalScroll(scrollState, enabled = !pinchActive)),
         ) {
             DetailPhotoFrame(
                 photo = photo,
@@ -1161,7 +1167,8 @@ private fun ImmersivePhoto(
                 },
             )
 
-            Column(modifier = Modifier.fillMaxWidth().graphicsLayer {
+            val captionSize = if (twoByThree) Modifier.weight(1f) else Modifier
+            Column(modifier = captionSize.fillMaxWidth().graphicsLayer {
                 val flight = navigationFlight
                 alpha = if (flight?.detailAnchor != null && flight.photoID == photo.uri.toString()) {
                     1f - flight.progress.value
@@ -1175,7 +1182,8 @@ private fun ImmersivePhoto(
                 }
                 SideEffect { onPageReady(page) }
                 if (compact) {
-                    CompactPortraitCaption(page, Modifier.fillMaxWidth().height(available), editor.target)
+                    val bounds = if (twoByThree) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(available)
+                    CompactPortraitCaption(page, bounds, editor.target, twoByThree)
                 } else {
                     SingleColumnCaption(page, editor.target)
                 }
