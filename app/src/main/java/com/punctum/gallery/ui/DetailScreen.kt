@@ -145,9 +145,9 @@ import kotlin.math.roundToInt
 // Single rollback switch for the new photo-only gesture.
 private const val PHOTO_PINCH_ENABLED = true
 
-// Ink is slightly gray in an HDR window. Keep every page and transition at
-// zero RGB even while the window changes between SDR and HDR.
-private val DetailBackground = Color.Black
+// Use zero RGB for both the on-screen page and the exported caption.
+// The app-wide Ink color is slightly gray, especially in an HDR window.
+internal val DetailBackground = Color.Black
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

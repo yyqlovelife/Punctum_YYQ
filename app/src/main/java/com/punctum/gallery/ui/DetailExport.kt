@@ -158,7 +158,7 @@ private fun writeJpeg(
     onBand: (Float) -> Unit,
 ) {
     val canvas = Canvas(image)
-    canvas.drawColor(Ink.toArgb())
+    canvas.drawColor(DetailBackground.toArgb())
     for (top in 0 until size.photoHeight step size.bandRows) {
         onBand(top.toFloat() / size.photoHeight)
         source.draw(canvas, top, minOf(size.photoHeight, top + size.bandRows), top)
@@ -207,6 +207,8 @@ private class PrintSource(
             if (full == null && (pixels.width != rect.width || pixels.height != rect.height)) throw SourceError()
             canvas.translate(0f, destinationY.toFloat())
             canvas.clipRect(0, 0, orientation.width, bottom - top)
+            // Keep the original matte under transparent source pixels, confined to the photo.
+            if (pixels.hasAlpha()) canvas.drawColor(Ink.toArgb())
             if (full != null) canvas.translate(0f, -top.toFloat())
             if (orientation.exif in 2..8) canvas.concat(orientationMatrix(pixels.width, pixels.height, orientation.exif))
             // Explicit pixel rect skips Android's density scaling, even on non-mdpi devices.
@@ -233,7 +235,7 @@ private fun writeBands(
             if (local == 0) {
                 onBand(y.toFloat() / size.height)
                 val bottom = minOf(size.height.toLong(), y.toLong() + size.bandRows).toInt()
-                canvas.drawColor(Ink.toArgb())
+                canvas.drawColor(DetailBackground.toArgb())
                 if (y < size.photoHeight) source.draw(canvas, y, minOf(bottom, size.photoHeight), 0)
                 if (bottom > size.photoHeight) {
                     canvas.save()

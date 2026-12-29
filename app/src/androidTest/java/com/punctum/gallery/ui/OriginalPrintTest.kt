@@ -57,6 +57,50 @@ internal fun printTestFile(context: Context, orientation: Int, width: Int = 1053
 class OriginalPrintTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
+    @Test fun jpegAndBandedPngExportBlackCaptionMargins() = runBlocking {
+        for (png in listOf(false, true)) {
+            val width = 1080
+            val height = if (png) 1440 else 720
+            val suffix = if (png) ".png" else ".jpg"
+            val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            val source = File.createTempFile("source", suffix, context.cacheDir)
+            val product = File.createTempFile("product", suffix, context.cacheDir)
+            try {
+                val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                try {
+                    image.eraseColor(Color.WHITE)
+                    if (png) image.setPixel(0, height - 1, Color.TRANSPARENT)
+                    source.outputStream().use { check(image.compress(format, 95, it)) }
+                } finally {
+                    image.recycle()
+                }
+                val photo = Photo(Uri.fromFile(source), source.name, width, height, iso = "ISO 200")
+                val page = DetailPage(photo, 1, PhotoCaption("冬日", "云南", "My Camera"),
+                    detailCaptionLayout(true, width, height), 360.dp, 220.dp, Density(2f))
+                renderDetailPage(context, page) { size, jpeg, write ->
+                    assertEquals(!png, jpeg)
+                    product.outputStream().buffered().use(write)
+                    val result = BitmapFactory.decodeFile(product.path)
+                    try {
+                        assertEquals(size.height, result.height)
+                        assertEquals(Color.WHITE, result.getPixel(width / 2, height - 1))
+                        if (png) assertEquals(Color.rgb(10, 10, 10), result.getPixel(0, height - 1))
+                        // Sample clear margins across every caption band, away from glyphs.
+                        for (y in height until result.height) {
+                            assertEquals("$suffix row $y", Color.BLACK, result.getPixel(8, y))
+                            assertEquals("$suffix row $y", Color.BLACK, result.getPixel(width - 9, y))
+                        }
+                    } finally {
+                        result.recycle()
+                    }
+                }
+            } finally {
+                source.delete()
+                product.delete()
+            }
+        }
+    }
+
     @Test fun everyExifTransformKeepsFourCornersAndLeavesSourceUntouched() {
         val order = listOf("0123", "1032", "3210", "2301", "0213", "2031", "3120", "1302")
         for (exif in 1..8) {
