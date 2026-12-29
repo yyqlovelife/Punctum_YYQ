@@ -1,6 +1,10 @@
 # 更新说明怎么写
 
-## 当前维护状态 · 2026-12-27
+## 当前维护状态 · 2026-12-29
+
+仅 Android 升至 **0.7.5 / 95**，iOS 保持 **0.5.10 / 60**。本版更新大图保存的尺寸选择、JPG 输出和进度显示。见 [Android 日志](android.md)、[发布核验](../docs/RELEASE_VALIDATION_2026-12-29.md)和[开发交接](../PUNCTUM_HANDOFF.md)。
+
+## 历史维护状态 · 2026-12-27
 
 Android 源码 **0.7.4 / 94**，iOS **0.5.10 / 60**。原尺寸保存和单张展示文字已验收。签名发布状态见[核验记录](../docs/RELEASE_VALIDATION_2026-12-27.md)。另见[Android 日志](android.md)和[最新交接](../SESSION_HANDOFF_2026-12-27.md)。
 

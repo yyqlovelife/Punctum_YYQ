@@ -57,14 +57,14 @@ internal fun printTestFile(context: Context, orientation: Int, width: Int = 1053
 class OriginalPrintTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
-    @Test fun jpegAndBandedPngExportBlackCaptionMargins() = runBlocking {
+    @Test fun bothJpegAndPngProduceJpegWithBlackCaptionMargins() = runBlocking {
         for (png in listOf(false, true)) {
             val width = 1080
             val height = if (png) 1440 else 720
             val suffix = if (png) ".png" else ".jpg"
             val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
             val source = File.createTempFile("source", suffix, context.cacheDir)
-            val product = File.createTempFile("product", suffix, context.cacheDir)
+            val product = File.createTempFile("product", ".jpg", context.cacheDir)
             try {
                 val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 try {
@@ -77,11 +77,12 @@ class OriginalPrintTest {
                 val photo = Photo(Uri.fromFile(source), source.name, width, height, iso = "ISO 200")
                 val page = DetailPage(photo, 1, PhotoCaption("冬日", "云南", "My Camera"),
                     detailCaptionLayout(true, width, height), 360.dp, 220.dp, Density(2f))
-                renderDetailPage(context, page) { size, jpeg, write ->
-                    assertEquals(!png, jpeg)
+                renderDetailPage(context, page) { size, write ->
                     product.outputStream().buffered().use(write)
-                    val result = BitmapFactory.decodeFile(product.path)
+                    val options = BitmapFactory.Options()
+                    val result = BitmapFactory.decodeFile(product.path, options)
                     try {
+                        assertEquals("image/jpeg", options.outMimeType)
                         assertEquals(size.height, result.height)
                         assertEquals(Color.WHITE, result.getPixel(width / 2, height - 1))
                         if (png) assertEquals(Color.rgb(10, 10, 10), result.getPixel(0, height - 1))
@@ -101,6 +102,82 @@ class OriginalPrintTest {
         }
     }
 
+    @Test fun rotatedTwoByThreeScalesTheComposedImageAndKeepsTheCaptionBlack() = runBlocking {
+        val input = printTestFile(context, 6, 1800, 1200)
+        val product = File.createTempFile("portrait", ".jpg", context.cacheDir)
+        try {
+            val photo = Photo(Uri.fromFile(input), input.name, 1200, 1800)
+            val page = DetailPage(photo, 1, PhotoCaption("冬日", "云南", "My Camera"),
+                DetailCaptionLayout.PORTRAIT, 360.dp, 100.dp, Density(2f))
+            for (edge in listOf(null, 1920, 2561)) {
+                renderDetailPage(context, page, longEdge = edge) { size, write ->
+                    product.outputStream().buffered().use(write)
+                    val result = BitmapFactory.decodeFile(product.path)
+                    try {
+                        assertEquals(edge ?: 2333, result.height)
+                        assertEquals(when (edge) { null -> 1200; 1920 -> 988; else -> 1317 }, result.width)
+                        assertTrue(Color.blue(result.getPixel(30, 30)) > 240)
+                        assertTrue(Color.red(result.getPixel(result.width - 30, 30)) > 240)
+                        assertTrue(Color.green(result.getPixel(result.width - 30, size.photoHeight - 30)) > 240)
+                        assertTrue(Color.red(result.getPixel(30, size.photoHeight - 30)) > 240)
+                        for (y in size.photoHeight until result.height) {
+                            assertEquals(Color.BLACK, result.getPixel(5, y))
+                            assertEquals(Color.BLACK, result.getPixel(result.width - 6, y))
+                        }
+                    } finally {
+                        result.recycle()
+                    }
+                }
+            }
+        } finally {
+            input.delete()
+            product.delete()
+        }
+    }
+
+    @Test fun originalSizeKeepsFineColourDetailAcrossBandBoundaries() = runBlocking {
+        val input = File.createTempFile("pattern", ".png", context.cacheDir)
+        val product = File.createTempFile("full-colour", ".jpg", context.cacheDir)
+        val width = 769
+        val height = 1211
+        val pattern = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val random = java.util.Random(42)
+            val row = IntArray(width)
+            for (y in 0 until height) {
+                for (x in row.indices) row[x] = random.nextInt() or Color.BLACK
+                pattern.setPixels(row, 0, width, 0, y, width, 1)
+            }
+            input.outputStream().use { check(pattern.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val photo = Photo(Uri.fromFile(input), input.name, width, height)
+            val page = DetailPage(photo, 2, PhotoCaption(), DetailCaptionLayout.PORTRAIT,
+                360.dp, 160.dp, Density(2f))
+            renderDetailPage(context, page) { _, write ->
+                product.outputStream().buffered().use(write)
+                val result = BitmapFactory.decodeFile(product.path)
+                val actual = IntArray(width)
+                try {
+                    for (y in 0 until height) {
+                        pattern.getPixels(row, 0, width, 0, y, width, 1)
+                        result.getPixels(actual, 0, width, 0, y, width, 1)
+                        for (x in row.indices) {
+                            for (shift in 0..16 step 8) {
+                                val difference = abs((row[x] ushr shift and 255) - (actual[x] ushr shift and 255))
+                                if (difference > 5) fail("pixel ($x,$y) channel $shift differs by $difference")
+                            }
+                        }
+                    }
+                } finally {
+                    result.recycle()
+                }
+            }
+        } finally {
+            pattern.recycle()
+            input.delete()
+            product.delete()
+        }
+    }
+
     @Test fun everyExifTransformKeepsFourCornersAndLeavesSourceUntouched() {
         val order = listOf("0123", "1032", "3210", "2301", "0213", "2031", "3120", "1302")
         for (exif in 1..8) {
@@ -115,7 +192,7 @@ class OriginalPrintTest {
                 val page = DetailPage(photo, 1, PhotoCaption("冬日", "云南", "My Camera"),
                     detailCaptionLayout(true, width, height), 360.dp, 220.dp, Density(2f))
                 runBlocking {
-                    renderDetailPage(context, page) { size, _, write ->
+                    renderDetailPage(context, page) { size, write ->
                         product.outputStream().buffered().use(write)
                         val result = BitmapFactory.decodeFile(product.path)
                         try {
@@ -161,7 +238,7 @@ class OriginalPrintTest {
                 DetailCaptionLayout.PORTRAIT, 360.dp, 160.dp, Density(2f))
             val steps = mutableListOf<Float>()
             runBlocking {
-                renderDetailPage(context, page, { steps.add(it) }) { _, _, write ->
+                renderDetailPage(context, page, { steps.add(it) }) { _, write ->
                     product.outputStream().buffered().use(write)
                 }
             }
@@ -169,12 +246,36 @@ class OriginalPrintTest {
             BitmapFactory.decodeFile(product.path, info)
             assertEquals(1500, info.outWidth)
             assertEquals(2200 + 667, info.outHeight)
-            val known = steps.filter { it >= 0f }
-            assertTrue(known.size > 1)
-            assertEquals(0f, known.first())
-            assertTrue(known.zipWithNext().all { (a, b) -> a < b && b < 1f })
-            assertEquals(-1f, steps.last())
+            assertTrue(steps.size > 100)
+            assertEquals(0f, steps.first())
+            assertTrue(steps.zipWithNext().all { (a, b) -> a < b && b < 1f })
+            assertEquals(.98f, steps.last())
             assertArrayEquals(before, hash())
+        } finally {
+            source.delete()
+            product.delete()
+        }
+    }
+
+    @Test fun customPrintAdvancesBeforeTheFirstOutputBandAndNeverRevertsToASpinner() = runBlocking {
+        val source = printTestFile(context, 1, 2400, 3600)
+        val product = File.createTempFile("print-progress", ".jpg", context.cacheDir)
+        try {
+            val photo = Photo(Uri.fromFile(source), source.name, 2400, 3600)
+            val page = DetailPage(photo, 1, PhotoCaption(), DetailCaptionLayout.PORTRAIT,
+                360.dp, 160.dp, Density(2f))
+            for (edge in listOf(384, 1920)) {
+                val steps = mutableListOf<Float>()
+                renderDetailPage(context, page, { steps.add(it) }, edge) { size, write ->
+                    assertEquals(edge, size.height)
+                    product.outputStream().buffered().use(write)
+                }
+                assertEquals(0f, steps.first())
+                assertTrue(steps.count { it in .04f..0.25f } > 40)
+                assertTrue(steps.zipWithNext().all { (a, b) -> b > a && b - a < .025f })
+                // The renderer must not claim success before the album publishes the file.
+                assertEquals(.98f, steps.last())
+            }
         } finally {
             source.delete()
             product.delete()
@@ -190,7 +291,7 @@ class OriginalPrintTest {
                 DetailCaptionLayout.LANDSCAPE, 360.dp, 220.dp, Density(2f))
             runBlocking {
                 suspend fun attempt(interrupt: Boolean) {
-                    renderDetailPage(context, page, { if (interrupt && it > 0) throw CancellationException() }) { _, _, write ->
+                    renderDetailPage(context, page, { if (interrupt && it > .25f) throw CancellationException() }) { _, write ->
                         product.outputStream().buffered().use(write)
                     }
                 }

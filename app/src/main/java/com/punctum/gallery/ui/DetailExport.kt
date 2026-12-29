@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.ColorSpace
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -17,11 +16,13 @@ import com.punctum.gallery.data.openOriginalImage
 import com.punctum.gallery.data.openStillStream
 import com.punctum.gallery.data.orientationMatrix
 import com.punctum.gallery.data.readStillOrientation
-import com.punctum.gallery.data.writeStreamingPng
+import com.punctum.gallery.data.resampledPhotoRows
+import com.punctum.gallery.data.writeStreamingJpeg
 import com.punctum.gallery.model.OriginalOrientation
 import com.punctum.gallery.model.OriginalPixelRect
 import com.punctum.gallery.model.Photo
 import com.punctum.gallery.model.PrintGeometry
+import com.punctum.gallery.model.PrintWork
 import com.punctum.gallery.ui.theme.Ink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,19 +39,21 @@ import java.io.OutputStream
 internal enum class PrintResult(val message: String) {
     SAVED("已保存到系统相册 Punctum"),
     UNREADABLE("无法读取原图，请检查文件和授权"),
-    MEMORY("内存不足，无法按原分辨率保存"),
+    MEMORY("内存不足，无法保存图片"),
+    INVALID_SIZE("请调整长边尺寸后重试"),
     PERMISSION("请允许访问照片后再保存"),
     WRITE_ERROR("保存失败，请检查可用存储空间"),
 }
 
 private class SourceError : IOException()
+private class InvalidSize : IOException()
 private class InsufficientMemory : IOException()
 private val printMutex = Mutex()
-private val srgb get() = ColorSpace.get(ColorSpace.Named.SRGB)
 
 internal suspend fun saveDetailPageToPunctumAlbum(
     context: Context,
     page: DetailPage,
+    longEdge: Int? = null,
     progress: (Float) -> Unit,
 ): PrintResult {
     var published = false
@@ -58,10 +61,11 @@ internal suspend fun saveDetailPageToPunctumAlbum(
         withContext(Dispatchers.IO) {
             printMutex.withLock {
                 val job = currentCoroutineContext()
-                renderDetailPage(context, page, progress) { size, jpeg, render ->
-                    publish(context, size, jpeg, render) { job.ensureActive() }
+                renderDetailPage(context, page, progress, longEdge) { size, render ->
+                    publish(context, size, render) { job.ensureActive() }
                     published = true
                 }
+                progress(1f) // The album now contains the completed file.
                 PrintResult.SAVED
             }
         }
@@ -75,6 +79,8 @@ internal suspend fun saveDetailPageToPunctumAlbum(
         PrintResult.UNREADABLE
     } catch (_: java.io.FileNotFoundException) {
         PrintResult.UNREADABLE
+    } catch (_: InvalidSize) {
+        PrintResult.INVALID_SIZE
     } catch (_: InsufficientMemory) {
         PrintResult.MEMORY
     } catch (_: OutOfMemoryError) {
@@ -89,15 +95,23 @@ internal suspend fun renderDetailPage(
     context: Context,
     page: DetailPage,
     progress: (Float) -> Unit = {},
-    destination: (PrintGeometry, Boolean, (OutputStream) -> Unit) -> Unit,
+    longEdge: Int? = null,
+    destination: (PrintGeometry, (OutputStream) -> Unit) -> Unit,
 ) {
+    val job = currentCoroutineContext()
+    job.ensureActive()
+    progress(0f)
     val photo = page.photo
     val exif = readStillOrientation(context, photo)
+    job.ensureActive()
+    progress(.01f)
     val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     val header = openStillStream(context, photo.uri, photo.stillImageByteCount) ?: throw SourceError()
     // Bounds-only decoding returns a null bitmap on success. Validate the dimensions below.
     header.use { BitmapFactory.decodeStream(it, null, info) }
     if (info.outWidth <= 0 || info.outHeight <= 0) throw SourceError()
+    job.ensureActive()
+    progress(.02f)
     val runtime = Runtime.getRuntime()
     val headroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
     val budget = minOf(128L * 1024 * 1024, headroom / 2)
@@ -111,62 +125,24 @@ internal suspend fun renderDetailPage(
     val source = PrintSource(region, full, orientation)
     try {
         val caption = page.printCaption(context.resources, orientation.width)
-        val size = PrintGeometry(orientation.width, orientation.height, caption.height)
-        val remaining = budget - (full?.allocationByteCount ?: 0)
-        val destinationBitmap = allocateJpeg(size, info, remaining)
-        try {
-            val job = currentCoroutineContext()
-            destination(size, destinationBitmap != null) { output ->
-                // A negative sentinel means the codec or MediaStore is finalizing; never
-                // report 100% until publishing succeeds.
-                val onBand: (Float) -> Unit = { fraction ->
-                    job.ensureActive()
-                    progress(fraction)
-                }
-                if (destinationBitmap == null) {
-                    writeBands(output, size, source, caption, onBand)
-                } else {
-                    writeJpeg(output, size, source, caption, destinationBitmap, onBand)
-                }
-                onBand(-1f)
+        val original = PrintGeometry(orientation.width, orientation.height, caption.height)
+        val size = original.withLongEdge(longEdge) ?: throw InvalidSize()
+        job.ensureActive()
+        progress(.03f)
+        destination(size) { output ->
+            val work = PrintWork(original, size) { fraction ->
+                job.ensureActive()
+                progress(.04f + .92f * fraction)
             }
-        } finally {
-            destinationBitmap?.recycle()
+            progress(.04f)
+            writeBands(output, original, size, source, caption, work) { job.ensureActive() }
+            job.ensureActive()
+            progress(.98f) // JPEG is complete. Closing and publishing the file are still pending.
         }
     } finally {
         full?.recycle()
         region?.close()
     }
-}
-
-private fun allocateJpeg(size: PrintGeometry, info: BitmapFactory.Options, budget: Long): Bitmap? {
-    if (!size.fitsJpeg(budget) || info.outMimeType == "image/png") return null
-    val color = (info.outColorSpace as? ColorSpace.Rgb)?.takeIf { it.transferParameters != null } ?: srgb
-    return try {
-        Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888, false, color)
-    } catch (_: OutOfMemoryError) {
-        null // Retry as bounded lossless bands, without reducing image size.
-    }
-}
-
-private fun writeJpeg(
-    output: OutputStream,
-    size: PrintGeometry,
-    source: PrintSource,
-    caption: CaptionDrawing,
-    image: Bitmap,
-    onBand: (Float) -> Unit,
-) {
-    val canvas = Canvas(image)
-    canvas.drawColor(DetailBackground.toArgb())
-    for (top in 0 until size.photoHeight step size.bandRows) {
-        onBand(top.toFloat() / size.photoHeight)
-        source.draw(canvas, top, minOf(size.photoHeight, top + size.bandRows), top)
-    }
-    canvas.translate(0f, size.photoHeight.toFloat())
-    caption.draw(canvas)
-    onBand(-1f)
-    if (!image.compress(Bitmap.CompressFormat.JPEG, 95, output)) throw IOException()
 }
 
 /** Some platform codecs (including supported RAW types) cannot supply regions. Never substitute a preview. */
@@ -192,7 +168,7 @@ private class PrintSource(
     private val full: Bitmap?,
     private val orientation: OriginalOrientation,
 ) {
-    fun draw(canvas: Canvas, top: Int, bottom: Int, destinationY: Int) {
+    fun draw(canvas: Canvas, top: Int, bottom: Int) {
         val rect = orientation.encodedRect(OriginalPixelRect(0, top, orientation.width, bottom))
         val pixels = full ?: region?.decoder?.decodeRegion(
             Rect(rect.left, rect.top, rect.right, rect.bottom),
@@ -205,7 +181,6 @@ private class PrintSource(
         canvas.save()
         try {
             if (full == null && (pixels.width != rect.width || pixels.height != rect.height)) throw SourceError()
-            canvas.translate(0f, destinationY.toFloat())
             canvas.clipRect(0, 0, orientation.width, bottom - top)
             // Keep the original matte under transparent source pixels, confined to the photo.
             if (pixels.hasAlpha()) canvas.drawColor(Ink.toArgb())
@@ -222,29 +197,48 @@ private class PrintSource(
 
 private fun writeBands(
     output: OutputStream,
+    original: PrintGeometry,
     size: PrintGeometry,
     source: PrintSource,
     caption: CaptionDrawing,
-    onBand: (Float) -> Unit,
+    work: PrintWork,
+    checkActive: () -> Unit,
 ) {
-    val band = Bitmap.createBitmap(size.width, size.bandRows, Bitmap.Config.ARGB_8888)
+    // Reuse one bounded bitmap, first for the source, then for the output caption.
+    val wider = if (size.width > original.width) size else original
+    val rows = wider.bandRows
+    val band = Bitmap.createBitmap(wider.width, rows, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(band)
     try {
-        writeStreamingPng(output, size.width, size.height) { y, row ->
-            val local = y % size.bandRows
+        val photoRow = resampledPhotoRows(original.width, original.photoHeight, size.width, size.photoHeight) { y, row ->
+            val local = y % rows
             if (local == 0) {
-                onBand(y.toFloat() / size.height)
-                val bottom = minOf(size.height.toLong(), y.toLong() + size.bandRows).toInt()
-                canvas.drawColor(DetailBackground.toArgb())
-                if (y < size.photoHeight) source.draw(canvas, y, minOf(bottom, size.photoHeight), 0)
-                if (bottom > size.photoHeight) {
+                checkActive()
+                val bottom = y + minOf(rows, original.photoHeight - y)
+                source.draw(canvas, y, bottom)
+            }
+            band.getPixels(row, 0, original.width, 0, local, original.width, 1)
+            work.sourceRowRead()
+        }
+        writeStreamingJpeg(output, size.width, size.height) { y, row ->
+            if (y % rows == 0) checkActive()
+            if (y < size.photoHeight) {
+                photoRow(y, row)
+            } else {
+                val offset = y - size.photoHeight
+                val local = offset % rows
+                if (local == 0) {
+                    canvas.drawColor(DetailBackground.toArgb())
                     canvas.save()
-                    canvas.translate(0f, (size.photoHeight - y).toFloat())
+                    canvas.translate(0f, -offset.toFloat())
+                    // Keep the original line breaks and render glyphs at the final pixel density.
+                    canvas.scale(size.width.toFloat() / original.width, size.captionHeight.toFloat() / original.captionHeight)
                     caption.draw(canvas)
                     canvas.restore()
                 }
+                band.getPixels(row, 0, size.width, 0, local, size.width, 1)
             }
-            band.getPixels(row, 0, size.width, 0, local, size.width, 1)
+            work.outputRowReady()
         }
     } finally {
         band.recycle()
@@ -255,15 +249,14 @@ private fun writeBands(
 private fun publish(
     context: Context,
     size: PrintGeometry,
-    jpeg: Boolean,
     render: (OutputStream) -> Unit,
     checkActive: () -> Unit,
 ) {
     val resolver = context.contentResolver
-    val filename = "Punctum_${System.currentTimeMillis()}.${if (jpeg) "jpg" else "png"}"
+    val filename = "Punctum_${System.currentTimeMillis()}.jpg"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-        put(MediaStore.Images.Media.MIME_TYPE, if (jpeg) "image/jpeg" else "image/png")
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
         put(MediaStore.Images.Media.WIDTH, size.width)
         put(MediaStore.Images.Media.HEIGHT, size.height)
     }

@@ -1,6 +1,17 @@
 # Punctum 开发交接
 
-## 当前交接 · 2026-12-29 · Android 0.7.4 / 94
+## 当前交接 · 2026-12-29 · Android 0.7.5 / 95
+
+仅 Android 升版。保留已确认的大图保存体验和 2∶3 竖图适配。iOS 维持 **0.5.10 / 60**。源码以 GitHub `main` 和标签 [android-v0.7.5](https://github.com/yyqlovelife/Punctum_YYQ/tree/android-v0.7.5) 为准。正式签名包留在本地 `APK/Punctum-0.7.5-95.apk`。
+
+- `PrintSizeDialog` 每次默认选「原尺寸」。`PrintGeometry` 按照片和信息区的总尺寸计算长短边。只有确认后才启动保存。
+- `DetailExport` 读取校正方向后的原图。`PrintResampling` 按需缩放，`StreamingJpeg` 逐行接收像素，所有尺寸统一输出 JPG。质量 100，4∶4∶4 全色度采样。保留原尺寸时不重采样照片。
+- `PrintWork` 按原图读取量和输出像素量报告进度。`PrintProgressRing` 平滑显示，只在相册发布成功后走满。取消、失败与重试沿用原流程。
+- 单张照片的时间、地点和机型展示文字在 [0.7.4](https://github.com/yyqlovelife/Punctum_YYQ/commit/a50766f5770ac07528acfcd14398a1dfa75f87aa) 已支持。0.7.5 沿用编辑结果，不改原图、EXIF 或图库数据结构。
+
+[本版更新](changelog/android.md) · [构建、签名与导出验证](docs/RELEASE_VALIDATION_2026-12-29.md) · [交互验收](design-qa.md)
+
+## 历史交接 · 2026-12-29 · Android 0.7.4 / 94
 
 本轮只更新 GitHub 源码，未生成新安装包或发布标签。沿用 Android 0.7.4 / 94、原包名与既有签名配置。iOS 与图库数据结构未改。
 

@@ -12,8 +12,23 @@ Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览
 
 | 平台 | 版本 / 构建号 |
 |---|---|
-| Android | **0.7.4 / 94** |
+| Android | **0.7.5 / 95** |
 | iOS | **0.5.10 / 60** |
+
+## Android 0.7.5 · 保存大图，自选分辨率
+
+在明信片或票根的大图页轻点照片，再点右上角的保存按钮。选好尺寸，点「确定」，照片和下方的拍摄信息就会一起存入系统相册的 **Punctum** 图集。
+
+| 保存方式 | 适合的场景 | 成品示例 |
+|---|---|---|
+| 原尺寸（默认） | 保留原片分辨率，完整保存画面 | 1200 × 1800 的照片加上信息区，得到 1200 × 2333 的成品 |
+| 自定义长边 | 按分享需要调整整张图的大小 | 同一张图输入 1920，预览和保存均为 988 × 1920 |
+
+原尺寸下照片不缩小，信息区单独占用高度。自定义时，长边包含信息区，短边等比例调整。两种方式都以最高质量设置保存为 JPG，保留完整色度采样。原图和原始 EXIF 不变。
+
+保存时，进度环随原图读取、缩放和写入逐步前进。点左上角关闭或按系统返回即可取消。进度环和工具栏不会出现在成品里。
+
+[更新说明](changelog/android.md) · [导出规格与验证记录](docs/RELEASE_VALIDATION_2026-12-29.md)
 
 ## Android 0.7.4 · 竖图满宽、原尺寸保存与照片文字
 
@@ -25,7 +40,7 @@ Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览
 
 **改这张照片的文字**。长按时间、地点或机型所在的信息区。16∶9 竖图长按左栏，胶片投影先打开「显示影像参数」。输入过宽时该行变红，保留上一次能放下的文字。可以删改，留空可以隐藏该项。「确定」后立即显示，保存时沿用这三行。「取消」放弃本次编辑。「恢复原值」再点「确定」即可回到原始信息。每张照片独立保存，原文件和 EXIF 不变。
 
-**大照片保存时可以取消**。进度环和「保存中」只在界面出现。连续点击不会重复保存，点关闭或系统返回可以取消。完成后在系统相册 `DCIM/Punctum` 查看。常规照片用高质量 JPEG，PNG 原图和超大成品用 PNG。大图需要更多存储空间。输出为静态 SDR 图片，不包含动态视频和 HDR 增益图。
+**大照片保存时可以取消**。连续点击不会重复保存，点关闭或系统返回可以取消。输出为静态 SDR 图片，不包含动态视频和 HDR 增益图。自 0.7.5 起，所有尺寸统一保存为 JPG。
 
 [竖图版式与验证](docs/ANDROID_PORTRAIT_VALIDATION_2026-12-29.md) · [使用步骤与版式示例](docs/ANDROID_FULL_RESOLUTION_CAPTION_PREVIEW_2026-12-27.md) · [一亿像素样张与正式签名核验](docs/RELEASE_VALIDATION_2026-12-27.md)
 
@@ -81,6 +96,8 @@ Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览
 
 ## 验证与交付边界
 
+0.7.5 / 95 已通过原证书签名校验和 138 项单元测试。与升号前确认的保存进度修正版逐项比对，只有应用清单中的版本名和构建号发生变化。
+
 0.7.4 / 94 的回顶更新已通过原证书签名校验和 120 项单元测试。版本号与构建号保持不变。升级时请保留原正式应用及其数据，试用版的设置和照片文字独立保存。
 
 0.7.3 / 93 已通过 Release 构建、签名校验和 99 项单元测试。与 PYU110 上验收的 0.7.2 / 92 包相比，APK 内只有版本清单变化。见[0.7.3 实测与发布核验](docs/RELEASE_VALIDATION_2026-12-24.md)。
@@ -91,7 +108,7 @@ Punctum 直接映射设备里的系统图集，让照片以摄影画册与展览
 
 11 月 5 日原图高清与快速切图已在诺贝尔手机验证并获用户验收，临时媒体清理已完成；对应安装与测量仅适用于当日包。该次升号包及 GitHub 标签/Release 记录保留在[历史发布核验](docs/RELEASE_VALIDATION_2026-11-05.md)，与 11 月 16 日同为 0.7.1/91 的安装包通过日期和 SHA256 区分。
 
-GitHub 保存源码、资源、测试、版本配置与文档。上一版 Android 正式标签为 [android-v0.7.3](https://github.com/yyqlovelife/Punctum_YYQ/tree/android-v0.7.3)。对应的历史签名包为 `APK/Punctum-0.7.3-93.apk`。安装包、签名资料、本机配置、用户照片和原始设备记录均不纳入 Git。
+GitHub 保存源码、资源、测试、版本配置与文档。当前 Android 标签为 [android-v0.7.5](https://github.com/yyqlovelife/Punctum_YYQ/tree/android-v0.7.5)，对应的本地签名包为 `APK/Punctum-0.7.5-95.apk`。安装包、签名资料、本机配置、用户照片和原始设备记录均不纳入 Git。
 
 ## 本地开发
 
@@ -102,14 +119,14 @@ Android 使用 Android Studio 打开仓库根目录，JDK 17。包名 `com.punct
 ./gradlew :app:assembleRelease :app:lintRelease :app:testReleaseUnitTest
 ```
 
-Preview 的包名带 `.preview`，可与正式版共存。Release 只使用原签名机器项目根目录的 `punctum-release.jks` 与 `local.properties`。签名资料留在原处。覆盖安装前按[发布核验](docs/RELEASE_VALIDATION_2026-12-27.md)检查包名、版本和签名。
+Preview 的包名带 `.preview`，可与正式版共存。Release 只使用原签名机器项目根目录的 `punctum-release.jks` 与 `local.properties`。签名资料留在原处。覆盖安装前按[发布核验](docs/RELEASE_VALIDATION_2026-12-29.md)检查包名、版本和签名。
 
 iOS 工程位于 `iOS/Punctum`，最低 iOS 17，Bundle Identifier 为 `com.chessyyq.punctum`。必要时运行 `xcodegen generate`；未签名 IPA 构建脚本为 `iOS/Punctum/scripts/build-unsigned-ipa.sh`。
 
 ## 文档入口
 
 - [更新索引](CHANGELOG.md) · [Android 日志](changelog/android.md) · [iOS 日志](changelog/ios.md)
-- [最新交接](SESSION_HANDOFF_2026-12-27.md) · [总交接与历史](PUNCTUM_HANDOFF.md) · [0.7.4 验证与签名](docs/RELEASE_VALIDATION_2026-12-27.md)
+- [开发交接与历史](PUNCTUM_HANDOFF.md) · [0.7.5 验证与签名](docs/RELEASE_VALIDATION_2026-12-29.md)
 - [原图与快切验证](docs/ANDROID_ORIGINAL_DETAIL_VALIDATION_2026-11-05.md) · [投影缩放](docs/ANDROID_FILM_PROJECTION_ZOOM_VALIDATION_2026-11-04.md) · [性能与颜色](docs/ANDROID_FILM_PROJECTION_PERF_VALIDATION_2026-11-03.md)
 - [设计与交互](design-qa.md) · [日志维护规则](changelog/README.md) · [产品需求](PRD/PRD-Punctum观止.md)
 

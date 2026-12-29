@@ -24,6 +24,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
@@ -84,6 +85,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
@@ -137,6 +139,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import coil.request.ImageRequest
 import java.io.File
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -179,7 +182,7 @@ internal fun DetailScreen(
     var centerToast by remember { mutableStateOf<String?>(null) }
     var saveJob by remember { mutableStateOf<Job?>(null) }
     val savingPhoto = saveJob != null
-    val saveProgress = remember { mutableFloatStateOf(-1f) }
+    val saveProgress = remember { mutableFloatStateOf(0f) }
     BackHandler(enabled = savingPhoto) { saveJob?.cancel() }
     var deleteToastVisible by remember { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -214,6 +217,7 @@ internal fun DetailScreen(
     val currentPage = pagerState.currentPage.coerceAtMost(visiblePhotos.lastIndex)
     val currentPhoto = visiblePhotos.getOrNull(currentPage)
     var printPage by remember(currentPhoto?.uri, currentPage) { mutableStateOf<DetailPage?>(null) }
+    var pendingPrint by remember(currentPhoto?.uri, currentPage) { mutableStateOf<DetailPage?>(null) }
     val deleteReplacementIndex = when {
         currentPage < visiblePhotos.lastIndex -> currentPage + 1
         currentPage > 0 -> currentPage - 1
@@ -323,7 +327,7 @@ internal fun DetailScreen(
     val flight = LocalSharedPhotoMotion.current?.flight
     val hdr = rememberPhotoHdr(
         pagerState, visiblePhotos,
-        dim = returningToList || livePlaybackActive || showMovePicker ||
+        dim = returningToList || livePlaybackActive || showMovePicker || pendingPrint != null ||
             deleteVisible || completedMove != null,
     ) { flight == null }
     val returningFlight = flight
@@ -636,7 +640,10 @@ internal fun DetailScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (savingPhoto) {
+                // Keep the ring in the toolbar during its exit fade, including the last few
+                // frames after publication. Reopening the controls restores the action buttons.
+                val showProgress = remember(controlsVisible) { savingPhoto }
+                if (showProgress) {
                     PressFeedbackIconButton(onClick = { saveJob?.cancel() }, activateImmediatelyOnRelease = true) {
                         Icon(Icons.Outlined.Close, contentDescription = "取消保存", tint = Bone)
                     }
@@ -665,20 +672,8 @@ internal fun DetailScreen(
                         onClick = {
                             val page = printPage
                             if (page != null && page.photo.uri == photo.uri && saveJob == null) {
-                                saveProgress.floatValue = -1f
                                 centerToast = null
-                                controlsVisible = false
-                                saveJob = scope.launch {
-                                    try {
-                                        val result = saveDetailPageToPunctumAlbum(context, page) { saveProgress.floatValue = it }
-                                        showCenterMessage(result.message)
-                                    } catch (cancelled: CancellationException) {
-                                        showCenterMessage("已取消保存")
-                                        throw cancelled
-                                    } finally {
-                                        saveJob = null
-                                    }
-                                }
+                                pendingPrint = page
                             }
                         },
                     ) {
@@ -697,6 +692,26 @@ internal fun DetailScreen(
                             modifier = Modifier.size(23.dp),
                         )
                     }
+                }
+            }
+        }
+    }
+
+    pendingPrint?.let { page ->
+        PrintSizeDialog(page, onDismiss = { pendingPrint = null }) { longEdge ->
+            if (pendingPrint !== page || saveJob != null) return@PrintSizeDialog
+            pendingPrint = null
+            saveProgress.floatValue = 0f
+            controlsVisible = false
+            saveJob = scope.launch {
+                try {
+                    val result = saveDetailPageToPunctumAlbum(context, page, longEdge) { saveProgress.floatValue = it }
+                    showCenterMessage(result.message)
+                } catch (cancelled: CancellationException) {
+                    showCenterMessage("已取消保存")
+                    throw cancelled
+                } finally {
+                    saveJob = null
                 }
             }
         }
@@ -729,18 +744,46 @@ private fun PrintProgress(progress: FloatState) {
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val ring = Modifier.size(17.dp).semantics { contentDescription = "保存进度" }
-        if (progress.floatValue <= 0f) {
-            CircularProgressIndicator(modifier = ring, color = Gold, strokeWidth = 2.dp)
-        } else {
-            CircularProgressIndicator(
-                progress = { progress.floatValue.coerceIn(0f, 1f) },
-                modifier = ring, color = Gold, trackColor = Bone.copy(alpha = .2f), strokeWidth = 2.dp,
-            )
-        }
+        PrintProgressRing(progress)
         Spacer(Modifier.width(9.dp))
         Text("保存中", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), color = Bone)
     }
+}
+
+/** Keep frame-by-frame updates local to the ring, away from the photo and toolbar. */
+@Composable
+internal fun PrintProgressRing(progress: FloatState) {
+    val diameter = 17.dp
+    val stroke = 2.dp
+    val pathLength = with(LocalDensity.current) { (diameter - stroke).toPx() * PI.toFloat() }
+    val minStep = .5f / pathLength
+    var displayed by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(progress, minStep) {
+        var last = withFrameMillis { it }
+        while (true) {
+            val now = withFrameMillis { it }
+            val target = progress.floatValue
+            if (target >= 1f) {
+                animate(displayed, 1f, animationSpec = tween(90, easing = LinearOutSlowInEasing)) { value, _ ->
+                    displayed = value
+                }
+                break
+            }
+            // Follow actual work with a short smoothing time. Coalesce changes smaller
+            // than half a screen pixel along the arc, for at most three 60 Hz frames.
+            val elapsed = (now - last).coerceAtLeast(0L)
+            val step = (target - displayed) * elapsed / (elapsed + 60f)
+            if (step > 0f && (step >= minStep || elapsed >= 48)) {
+                displayed += step
+                last = now
+            }
+        }
+    }
+    CircularProgressIndicator(
+        progress = { displayed.coerceIn(0f, 1f) },
+        modifier = Modifier.size(diameter).graphicsLayer {}.semantics { contentDescription = "保存进度" },
+        color = Gold, trackColor = Bone.copy(alpha = .2f), strokeWidth = stroke,
+    )
 }
 
 @Composable
