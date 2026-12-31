@@ -640,12 +640,16 @@ internal fun DetailScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val iconModifier = remember(hdr) { Modifier.detailToolbarWhite(hdr) }
                 // Keep the ring in the toolbar during its exit fade, including the last few
                 // frames after publication. Reopening the controls restores the action buttons.
                 val showProgress = remember(controlsVisible) { savingPhoto }
                 if (showProgress) {
                     PressFeedbackIconButton(onClick = { saveJob?.cancel() }, activateImmediatelyOnRelease = true) {
-                        Icon(Icons.Outlined.Close, contentDescription = "取消保存", tint = Bone)
+                        Icon(
+                            Icons.Outlined.Close, contentDescription = "取消保存",
+                            modifier = iconModifier, tint = Color.White,
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                     PrintProgress(saveProgress)
@@ -653,10 +657,19 @@ internal fun DetailScreen(
                     return@Row
                 }
                 PressFeedbackIconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = Bone)
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回",
+                        modifier = iconModifier, tint = Color.White,
+                    )
                 }
                 Spacer(Modifier.weight(1f))
                 currentPhoto?.let { photo ->
+                    FavoriteButton(
+                        uri = photo.uri,
+                        enabled = !pagerState.isScrollInProgress && !deleteTransitionLocked,
+                        modifier = iconModifier,
+                        onError = { showCenterMessage("无法更新系统相册收藏") },
+                    )
                     PressFeedbackIconButton(
                         onClick = {
                             if (!openPhotoInLightroom(context, photo)) {
@@ -664,7 +677,10 @@ internal fun DetailScreen(
                             }
                         },
                     ) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "使用 Lightroom 编辑", tint = Bone)
+                        Icon(
+                            Icons.Outlined.Edit, contentDescription = "使用 Lightroom 编辑",
+                            modifier = iconModifier, tint = Color.White,
+                        )
                     }
                     PressFeedbackIconButton(
                         enabled = printPage?.photo?.uri == photo.uri && !pagerState.isScrollInProgress,
@@ -680,7 +696,8 @@ internal fun DetailScreen(
                         Icon(
                             Icons.Outlined.Download,
                             contentDescription = "保存到 Punctum 图集",
-                            tint = Bone,
+                            tint = Color.White,
+                            modifier = iconModifier,
                         )
                     }
                     PressFeedbackIconButton(
@@ -688,8 +705,8 @@ internal fun DetailScreen(
                         modifier = Modifier.semantics { contentDescription = "移动到其他图集" },
                     ) {
                         MoveToAlbumIcon(
-                            tint = Bone,
-                            modifier = Modifier.size(23.dp),
+                            tint = Color.White,
+                            modifier = iconModifier,
                         )
                     }
                 }

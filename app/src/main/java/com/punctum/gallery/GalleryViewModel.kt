@@ -11,12 +11,14 @@ import androidx.lifecycle.viewModelScope
 import com.punctum.gallery.data.GalleryImageCache
 import com.punctum.gallery.data.GalleryStore
 import com.punctum.gallery.data.PhotoRepository
+import com.punctum.gallery.model.AlbumChoice
 import com.punctum.gallery.model.Gallery
 import com.punctum.gallery.model.GalleryOverview
 import com.punctum.gallery.model.InvitationCardStyle
 import com.punctum.gallery.model.Photo
 import com.punctum.gallery.model.PhotoSortOrder
 import com.punctum.gallery.model.SystemAlbum
+import com.punctum.gallery.model.SystemFavorites
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -167,16 +169,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addSystemAlbums(albums: List<SystemAlbum>) {
-        val existing = galleries.map { it.uri.toString() }.toSet()
+    fun addSystemAlbums(albums: List<AlbumChoice>) {
+        val existing = galleries.mapTo(mutableSetOf()) { it.uri }
         val insertAt = galleries.size
         val added = albums.mapNotNull { album ->
-            val key = album.uri.toString()
-            if (key in existing) {
-                null
-            } else {
-                Gallery(album.uri, album.displayName)
-            }
+            val uri = album.uri
+            if (existing.add(uri)) Gallery(uri, album.displayName) else null
         }
         if (added.isNotEmpty()) {
             galleries = galleries + added
@@ -262,10 +260,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         store.saveGalleries(galleries)
     }
 
-    fun removeGallery(index: Int) {
-        val target = galleries.getOrNull(index) ?: return
-        val key = target.uri.toString()
-        galleries = galleries.filterIndexed { i, _ -> i != index }
+    fun removeGallery(key: String) {
+        val target = galleries.firstOrNull { it.uri.toString() == key } ?: return
+        galleries = galleries - target
         overviews = overviews - key
         photoCache.remove(key)
         coverBuildJobs.remove(key)?.cancel()
@@ -317,7 +314,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 if (generation != galleryEntryGeneration || currentUri != uriKey) return@launch
                 // On first entry do a single full scan, avoiding a second EXIF pass
                 // solely to obtain four cover photos before the real list load.
-                val normalizedCache = if (cached.isNotEmpty() && PhotoRepository.hasCaptureTimeCache(cached)) {
+                // Membership can change without changing the count or the first four covers.
+                // For favorites, reuse the EXIF cache but always query the current IDs.
+                val normalizedCache = if (!gallery.isSystemFavorites && cached.isNotEmpty() &&
+                    PhotoRepository.hasCaptureTimeCache(cached)
+                ) {
                     withContext(Dispatchers.Default) {
                         PhotoRepository.normalizeCachedCaptureTimes(cached)
                     }
@@ -447,7 +448,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
         overviews = seeded
         if (overviewRefreshJob?.isActive == true) {
-            overviewRefreshPending = overviewRefreshPending || force
+            overviewRefreshPending = overviewRefreshPending || force || galleries.any { it.isSystemFavorites }
             return
         }
         overviewRefreshJob = viewModelScope.launch {
@@ -467,7 +468,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 gallerySnapshot.forEach { gallery ->
                     launch {
                         val key = gallery.uri.toString()
-                        if (!force && overviews[key]?.loading == false) return@launch
+                        if (!force && !gallery.isSystemFavorites && overviews[key]?.loading == false) return@launch
                         val cached = cachedPhotosByGallery[key].orEmpty()
                         val expectedOverview = overviews[key]
                         coverBuildJobs.remove(key)?.cancel()
@@ -709,8 +710,16 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             when (val result = PhotoRepository.movePhoto(getApplication(), photo, destination)) {
                 PhotoRepository.MoveResult.Moved -> {
-                    markMovedFrom(currentUri, photo)
-                    completedMove = CompletedPhotoMove(photo, destination, next)
+                    if (currentUri == SystemFavorites.KEY) {
+                        // Moving the file does not remove its favorite flag.
+                        cacheMovedPhoto(photo, destination)
+                        moveInProgress = null
+                        homeToast = "该项目已移动到 ${destination.displayName}"
+                        refreshCurrentData()
+                    } else {
+                        markMovedFrom(currentUri, photo)
+                        completedMove = CompletedPhotoMove(photo, destination, next)
+                    }
                 }
                 PhotoRepository.MoveResult.SameAlbum ->
                     moveInProgress = null
@@ -742,21 +751,25 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun acknowledgeCompletedMove() {
         val move = completedMove ?: return
         removePhotoFromState(move.photo)
-        val destKey = move.destination.uri.toString()
         if (photos.isEmpty()) {
             homeToast = "该项目已移动到 ${move.destination.displayName}"
         }
+        cacheMovedPhoto(move.photo, move.destination)
+        moveInProgress = null
+        completedMove = null
+    }
+
+    private fun cacheMovedPhoto(photo: Photo, destination: SystemAlbum) {
+        val destKey = destination.uri.toString()
         if (galleries.any { it.uri.toString() == destKey }) {
-            clearMovedInto(destKey, move.photo)
-            val destList = ((photoCache[destKey] ?: store.loadPhotoCache(destKey)) + move.photo)
+            clearMovedInto(destKey, photo)
+            val destList = ((photoCache[destKey] ?: store.loadPhotoCache(destKey)) + photo)
                 .distinctBy { it.uri }
                 .sortedWith(sortOrder(destKey).comparator())
             photoCache[destKey] = destList
             store.savePhotoCache(destKey, destList)
             cacheOverview(destKey, destList)
         }
-        moveInProgress = null
-        completedMove = null
     }
 
     private fun mergePhotoLists(current: List<Photo>, incoming: List<Photo>): List<Photo> {
@@ -803,8 +816,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         cacheOverview(uriKey, restored)
     }
 
+    // Keep the pager stable when the user unmarks the current (even last) favorite.
+    // They can still change their mind until they return to the list.
     private fun isVisiblePhotoListFrozen(): Boolean =
-        moveInProgress != null || completedMove != null
+        moveInProgress != null || completedMove != null ||
+            (currentUri == SystemFavorites.KEY && selectedIndex != null)
 
     private fun visiblePhotosForGallery(uriKey: String, list: List<Photo>): List<Photo> =
         excludeHeldMove(
@@ -904,6 +920,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         detailReturnPending = false
         selectedIndex = null
         com.punctum.gallery.data.DetailImagePipeline.pause()
+        if (currentUri == SystemFavorites.KEY) {
+            photoCache[SystemFavorites.KEY]?.let { photos = it }
+            photoRefreshJobs.remove(SystemFavorites.KEY)?.cancel()
+            refreshPhotos(SystemFavorites.KEY)
+        }
         val pending = queuedDetailDeletePhotos.distinctBy { it.uri }
         queuedDetailDeletePhotos.clear()
         if (pending.isNotEmpty()) pendingDetailDeleteConfirmation = pending

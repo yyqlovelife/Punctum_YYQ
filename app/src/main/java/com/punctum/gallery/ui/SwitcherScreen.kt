@@ -46,7 +46,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -73,6 +74,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -111,6 +113,7 @@ import com.punctum.gallery.R
 import com.punctum.gallery.model.Gallery
 import com.punctum.gallery.model.GalleryOverview
 import com.punctum.gallery.model.InvitationCardStyle
+import com.punctum.gallery.model.SystemFavorites
 import com.punctum.gallery.ui.theme.Bone
 import com.punctum.gallery.ui.theme.DetailSerif
 import com.punctum.gallery.ui.theme.Gold
@@ -160,7 +163,7 @@ internal fun SwitcherScreen(
     onShuffleSubtitle: () -> Unit,
     onRename: (Gallery) -> Unit,
     onMove: (Int, Int) -> Unit,
-    onDelete: (Int) -> Unit,
+    onDelete: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -1478,6 +1481,18 @@ private fun TicketInvitationCard(
         val notchDepth = TicketNotchSize / 2
         val imageWidth = ticketWidth * 0.39f
         val titleIsChinese = overview.gallery.displayName.any { it.code in 0x4E00..0x9FFF }
+        val titleColumnWidth = ticketWidth - imageWidth - rightWidth
+        val titleSize = when {
+            overview.gallery.isSystemFavorites && overview.gallery.displayName == SystemFavorites.TITLE -> {
+                // Fit the five full-width characters inside the padded column on narrow tickets.
+                val available = titleColumnWidth - 12.dp - 8.dp - 2.dp
+                with(LocalDensity.current) {
+                    (available.toSp().value / SystemFavorites.TITLE.length).coerceIn(17f, 22f).sp
+                }
+            }
+            titleIsChinese -> 22.sp
+            else -> 20.sp
+        }
         Image(
             painter = painterResource(R.drawable.ticket_paper_texture),
             contentDescription = null,
@@ -1493,7 +1508,7 @@ private fun TicketInvitationCard(
         ) {
         Column(
             modifier = Modifier
-                .width(ticketWidth - imageWidth - rightWidth)
+                .width(titleColumnWidth)
                 .fillMaxHeight()
                 .padding(start = 12.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
         ) {
@@ -1501,7 +1516,7 @@ private fun TicketInvitationCard(
                 text = overview.gallery.displayName,
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontFamily = galleryTitleFont(overview.gallery.displayName),
-                    fontSize = if (titleIsChinese) 22.sp else 20.sp,
+                    fontSize = titleSize,
                     lineHeight = if (titleIsChinese) 25.sp else 23.sp,
                     fontWeight = MaterialTheme.typography.headlineMedium.fontWeight,
                 ),
@@ -1512,7 +1527,7 @@ private fun TicketInvitationCard(
             Spacer(Modifier.weight(1f))
             TicketInfoBand(
                 story = "Stories Behind ${overview.count} Photographs",
-                time = compactTimeSpan(overview.timeSpan).ifBlank { "Time unknown" },
+                time = if (overview.isEmptyFavorites) "" else compactTimeSpan(overview.timeSpan).ifBlank { "Time unknown" },
                 color = ink,
             )
         }
@@ -1683,11 +1698,15 @@ private fun TicketStubLabels(marker: String, modifier: Modifier = Modifier) {
 private fun SortDialog(
     overviews: List<GalleryOverview>,
     onMove: (Int, Int) -> Unit,
-    onDelete: (Int) -> Unit,
+    onDelete: (String) -> Unit,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var orderedOverviews by remember { mutableStateOf(overviews) }
+    val latestOverviews by rememberUpdatedState(overviews)
+    // Only drag operations need a temporary order. Outside a drag always show the
+    // live gallery list, including removals made while the dialog stays open.
+    var dragOrder by remember { mutableStateOf<List<GalleryOverview>?>(null) }
+    val rows = dragOrder ?: overviews
     var draggedGalleryKey by remember { mutableStateOf<String?>(null) }
     var dragStartIndex by remember { mutableStateOf(-1) }
     var dragOffsetY by remember { mutableStateOf(0f) }
@@ -1701,23 +1720,18 @@ private fun SortDialog(
     val listHeightPx = with(density) { listHeight.toPx() }
     val autoScrollEdgePx = with(density) { 48.dp.toPx() }
     val maxAutoScrollStepPx = with(density) { 4.dp.toPx() }
-    val sortListState = rememberLazyListState()
-    val showsScrollbar = orderedOverviews.size > 5
+    val sortScrollState = rememberScrollState()
+    val showsScrollbar = rows.size > 5
     val scrollRangePx =
-        (orderedOverviews.size * rowHeightPx - listHeightPx).coerceAtLeast(1f)
+        (rows.size * rowHeightPx - listHeightPx).coerceAtLeast(1f)
     val scrollProgress =
-        (sortListState.firstVisibleItemScrollOffset / scrollRangePx).coerceIn(0f, 1f)
+        (sortScrollState.value / scrollRangePx).coerceIn(0f, 1f)
     val scrollbarOffsetY = with(density) {
         ((listHeightPx - scrollbarThumbHeight.toPx()) * scrollProgress).toDp()
     }
 
-    LaunchedEffect(overviews, draggedGalleryKey) {
-        // Overview data refreshes every few seconds. Keep the drag snapshot intact until the
-        // finger lifts, then absorb the latest metadata and persisted gallery order.
-        if (draggedGalleryKey == null) orderedOverviews = overviews
-    }
-
     fun applyDragReordering(galleryKey: String) {
+        var orderedOverviews = dragOrder ?: return
         var currentIndex = orderedOverviews.indexOfFirst {
             it.gallery.uri.toString() == galleryKey
         }
@@ -1731,6 +1745,7 @@ private fun SortDialog(
                 reordered.removeAt(currentIndex),
             )
             orderedOverviews = reordered
+            dragOrder = reordered
             dragOffsetY -= rowHeightPx
             currentIndex += 1
             hapticFeedback.performHapticFeedback(
@@ -1747,6 +1762,7 @@ private fun SortDialog(
                 reordered.removeAt(currentIndex),
             )
             orderedOverviews = reordered
+            dragOrder = reordered
             dragOffsetY += rowHeightPx
             currentIndex -= 1
             hapticFeedback.performHapticFeedback(
@@ -1776,7 +1792,7 @@ private fun SortDialog(
             }
             if (autoScrollStep.absoluteValue < 0.5f) continue
 
-            val consumedScroll = sortListState.scrollBy(autoScrollStep)
+            val consumedScroll = sortScrollState.scrollBy(autoScrollStep)
             if (consumedScroll.absoluteValue >= 0.5f) {
                 // Counter the list movement so the dragged row stays under the finger, then
                 // swap as newly revealed galleries pass the halfway threshold.
@@ -1788,14 +1804,13 @@ private fun SortDialog(
 
     fun finishDrag(commit: Boolean) {
         val draggedKey = draggedGalleryKey
-        val endIndex = orderedOverviews.indexOfFirst {
+        val endIndex = dragOrder.orEmpty().indexOfFirst {
             it.gallery.uri.toString() == draggedKey
         }
         if (commit && dragStartIndex >= 0 && endIndex >= 0 && dragStartIndex != endIndex) {
             onMove(dragStartIndex, endIndex)
-        } else if (!commit) {
-            orderedOverviews = overviews
         }
+        dragOrder = null
         draggedGalleryKey = null
         dragStartIndex = -1
         dragOffsetY = 0f
@@ -1813,15 +1828,11 @@ private fun SortDialog(
                         .fillMaxWidth()
                         .height(listHeight),
                 ) {
-                    LazyColumn(
-                        state = sortListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds(),
-                    ) {
-                        item(key = "gallery-sort-rows") {
-                            Column {
-                                orderedOverviews.forEachIndexed { index, overview ->
+                    // All rows participate in a drag. Keep the scroll position outside the
+                    // group so a removal can discard its old rows without losing the offset.
+                    key(rows.size) {
+                        Column(Modifier.fillMaxSize().clipToBounds().verticalScroll(sortScrollState)) {
+                            rows.forEachIndexed { index, overview ->
                                 val galleryKey = overview.gallery.uri.toString()
                                 key(galleryKey) {
                                     val isDragging = draggedGalleryKey == galleryKey
@@ -1855,8 +1866,9 @@ private fun SortDialog(
                                             .pointerInput(galleryKey) {
                                                 detectDragGesturesAfterLongPress(
                                                     onDragStart = { pointerOffset ->
+                                                        dragOrder = latestOverviews
                                                         val currentIndex =
-                                                            orderedOverviews.indexOfFirst {
+                                                            latestOverviews.indexOfFirst {
                                                                 it.gallery.uri.toString() == galleryKey
                                                             }
                                                         draggedGalleryKey = galleryKey
@@ -1864,7 +1876,7 @@ private fun SortDialog(
                                                         dragOffsetY = 0f
                                                         dragPointerY =
                                                             currentIndex * rowHeightPx -
-                                                                sortListState.firstVisibleItemScrollOffset +
+                                                                sortScrollState.value +
                                                                 pointerOffset.y
                                                         hapticFeedback.performHapticFeedback(
                                                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress,
@@ -1904,7 +1916,7 @@ private fun SortDialog(
                                                 modifier = Modifier.size(22.dp),
                                             )
                                         }
-                                        IconButton(onClick = { onDelete(index) }) {
+                                        IconButton(onClick = { onDelete(galleryKey) }) {
                                             Icon(
                                                 Icons.Outlined.DeleteOutline,
                                                 contentDescription = "删除画廊",
@@ -1912,7 +1924,6 @@ private fun SortDialog(
                                             )
                                         }
                                     }
-                                }
                                 }
                             }
                         }
@@ -2178,9 +2189,10 @@ private fun TicketNotch(modifier: Modifier = Modifier) {
 private fun postcardStoryLine(overview: GalleryOverview): String = "Stories Behind ${overview.count} Photographs"
 
 private fun postcardDateLine(overview: GalleryOverview): String =
-    compactTimeSpan(overview.timeSpan).ifBlank { "时间未知" }
+    if (overview.isEmptyFavorites) "" else compactTimeSpan(overview.timeSpan).ifBlank { "时间未知" }
 
 private fun reversalFilmDateLine(overview: GalleryOverview): String {
+    if (overview.isEmptyFavorites) return ""
     val compact = compactTimeSpan(overview.timeSpan)
     if (compact.isBlank()) return "时间未知"
     val range = Regex("""^(\d{4})\.(\d{2})-(?:(\d{4})\.)?(\d{2})$""")

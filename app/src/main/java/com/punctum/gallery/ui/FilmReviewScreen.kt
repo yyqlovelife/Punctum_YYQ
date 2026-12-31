@@ -388,7 +388,11 @@ internal fun FilmReviewScreen(
                     val titleFont = galleryTitleFont(gallery.displayName)
                     val titleResource = if (titleFont == NotoSerifSc) R.font.noto_serif_sc_semibold else R.font.newsreader_semibold
                     val titleInk = rememberFilmTextInk(gallery.displayName, titleResource, 18.sp)
-                    val detailText = "${filmCompactTimeSpan(overview?.timeSpan.orEmpty())}  ·  ${photos.size} 张"
+                    val detailText = if (gallery.isSystemFavorites && photos.isEmpty()) {
+                        "0 张"
+                    } else {
+                        "${filmCompactTimeSpan(overview?.timeSpan.orEmpty())}  ·  ${photos.size} 张"
+                    }
                     val detailInk = rememberFilmTextInk(detailText, R.font.noto_serif_sc_regular, 10.sp)
                     val titleHeight = with(LocalDensity.current) { titleInk.height.toDp() }
                     val detailHeight = with(LocalDensity.current) { detailInk.height.toDp() }
@@ -419,7 +423,12 @@ internal fun FilmReviewScreen(
                     if (loading || deleting || sorting) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = TableInk)
                     Box(Modifier.fillMaxWidth().weight(1f).padding(bottom = 20.dp)) {
                         if (visible.isEmpty()) {
-                            Text(if (queuedIDs.isEmpty()) "这个图集还没有照片" else "已选好待删除项目，返回首页时确认",
+                            val emptyText = when {
+                                queuedIDs.isNotEmpty() -> "已选好待删除项目，返回首页时确认"
+                                gallery.isSystemFavorites -> "还没有收藏的照片"
+                                else -> "这个图集还没有照片"
+                            }
+                            Text(emptyText,
                                 modifier = Modifier.align(Alignment.Center).padding(20.dp), color = TableInk, fontSize = 12.sp)
                         } else HorizontalPager(
                             state = pager,

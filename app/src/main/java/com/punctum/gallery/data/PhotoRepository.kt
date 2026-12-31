@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.app.PendingIntent
+import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.location.Geocoder
 import android.os.Build
@@ -15,16 +16,27 @@ import android.content.ContentUris
 import androidx.documentfile.provider.DocumentFile
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
+import com.punctum.gallery.model.AlbumChoice
 import com.punctum.gallery.model.Gallery
 import com.punctum.gallery.model.GalleryOverview
 import com.punctum.gallery.model.Photo
 import com.punctum.gallery.model.SystemAlbum
+import com.punctum.gallery.model.SystemFavorites
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -67,12 +79,89 @@ object PhotoRepository {
         data object Failed : MoveResult
     }
 
-    fun displayName(context: Context, treeUri: Uri): String? =
-        if (SystemAlbum.isAlbumUri(treeUri)) {
-            treeUri.getQueryParameter("name")
-        } else {
-            DocumentFile.fromTreeUri(context, treeUri)?.name
+    internal data class Favorite(val mediaUri: Uri, val selected: Boolean)
+
+    internal sealed interface FavoriteResult {
+        data object Updated : FavoriteResult
+        data class NeedsUserAction(val pendingIntent: PendingIntent) : FavoriteResult
+        data object Failed : FavoriteResult
+    }
+
+    // Favorites live on the original MediaStore item, outside our EXIF and album caches.
+    internal suspend fun readFavorite(context: Context, uri: Uri): Favorite? = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext null
+        val mediaUri = uri.toMediaStoreUri(context) ?: return@withContext null
+        try {
+            context.contentResolver.query(
+                mediaUri, arrayOf(MediaStore.MediaColumns.IS_FAVORITE), null, null, null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst() || cursor.isNull(0)) null
+                else Favorite(mediaUri, cursor.getInt(0) != 0)
+            }
+        } catch (_: Exception) {
+            null
         }
+    }
+
+    internal suspend fun setFavorite(context: Context, mediaUri: Uri, selected: Boolean): FavoriteResult =
+        withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !isMediaStoreUri(mediaUri)) {
+                return@withContext FavoriteResult.Failed
+            }
+            val resolver = context.contentResolver
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_FAVORITE, if (selected) 1 else 0) }
+            val changed = try {
+                resolver.update(mediaUri, values, null, null) > 0
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Exception) {
+                return@withContext FavoriteResult.Failed
+            }
+            if (changed) return@withContext FavoriteResult.Updated
+            // Approval applies this change itself. No general write permission is needed.
+            try {
+                FavoriteResult.NeedsUserAction(
+                    MediaStore.createFavoriteRequest(resolver, listOf(mediaUri), selected),
+                )
+            } catch (_: Exception) {
+                FavoriteResult.Failed
+            }
+        }
+
+    fun displayName(context: Context, treeUri: Uri): String? =
+        when {
+            treeUri.toString() == SystemFavorites.KEY -> SystemFavorites.TITLE
+            SystemAlbum.isAlbumUri(treeUri) -> treeUri.getQueryParameter("name")
+            else -> DocumentFile.fromTreeUri(context, treeUri)?.name
+        }
+
+    // The picker and the actual album share the same filter, across all readable
+    // folders. An export still being written and a trashed photo are never covers.
+    private const val FAVORITES_SELECTION = "${MediaStore.MediaColumns.IS_FAVORITE} = 1 AND " +
+        "${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.IS_TRASHED} = 0"
+
+    /** Observe only while picking. Counting IDs avoids reading image bytes or EXIF. */
+    internal fun albumChoices(context: Context, folders: List<SystemAlbum>): Flow<List<AlbumChoice>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return flowOf(folders)
+        val resolver = context.contentResolver
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        return callbackFlow {
+            val observer = object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean) { trySend(Unit) }
+            }
+            resolver.registerContentObserver(collection, true, observer)
+            trySend(Unit)
+            awaitClose { resolver.unregisterContentObserver(observer) }
+        }.conflate().map {
+            val count = resolver.query(
+                collection, arrayOf(MediaStore.Images.Media._ID), FAVORITES_SELECTION, null, null,
+            )?.use { it.count }
+            if (count == null) folders else listOf(SystemFavorites(count)) + folders
+        }.distinctUntilChanged().catch {
+            // A provider without the favorite column must not hide ordinary folders.
+            emit(folders)
+        }.flowOn(Dispatchers.IO)
+    }
 
     /** DCIM、Pictures 大目录下的系统图集，按名称字母序。 */
     suspend fun listDcimAndPicturesAlbums(context: Context): List<SystemAlbum> =
@@ -785,9 +874,13 @@ object PhotoRepository {
     }
 
     private fun scanFiles(context: Context, treeUri: Uri): List<PhotoFile> {
+        if (treeUri.toString() == SystemFavorites.KEY) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+            return scanSystemImages(context, FAVORITES_SELECTION, null)
+        }
         if (SystemAlbum.isAlbumUri(treeUri)) {
             val bucketId = SystemAlbum.bucketId(treeUri) ?: return emptyList()
-            return scanMediaStoreByBucket(context, bucketId)
+            return scanSystemImages(context, "${MediaStore.Images.Media.BUCKET_ID} = ?", arrayOf(bucketId.toString()))
         }
         val media = scanMediaStore(context, treeUri)
         // 完整媒体权限下，以 MediaStore 为唯一有效集合；其默认排除了系统回收站内容。
@@ -815,17 +908,11 @@ object PhotoRepository {
 
     private fun scanMediaStore(context: Context, treeUri: Uri): List<PhotoFile> {
         val relativePrefix = treeUri.toMediaStoreRelativePath() ?: return emptyList()
-        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val selection = "${MediaStore.Images.Media.RELATIVE_PATH} = ?"
-        return queryMediaStore(context, collection, selection, arrayOf(relativePrefix), true)
-            ?: queryMediaStore(context, collection, selection, arrayOf(relativePrefix), false)
-            ?: emptyList()
+        return scanSystemImages(context, "${MediaStore.Images.Media.RELATIVE_PATH} = ?", arrayOf(relativePrefix))
     }
 
-    private fun scanMediaStoreByBucket(context: Context, bucketId: Long): List<PhotoFile> {
+    private fun scanSystemImages(context: Context, selection: String, args: Array<String>?): List<PhotoFile> {
         val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val selection = "${MediaStore.Images.Media.BUCKET_ID} = ?"
-        val args = arrayOf(bucketId.toString())
         return queryMediaStore(context, collection, selection, args, true)
             ?: queryMediaStore(context, collection, selection, args, false)
             ?: emptyList()
@@ -835,7 +922,7 @@ object PhotoRepository {
         context: Context,
         collection: Uri,
         selection: String,
-        selectionArgs: Array<String>,
+        selectionArgs: Array<String>?,
         includeOplusMotion: Boolean,
     ): List<PhotoFile>? {
         val baseProjection = arrayOf(

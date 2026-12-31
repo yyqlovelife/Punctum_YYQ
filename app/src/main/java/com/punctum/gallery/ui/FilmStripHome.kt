@@ -170,7 +170,7 @@ internal fun FilmStripHomeList(overviews: List<GalleryOverview>, state: LazyGrid
                                     modifier = Modifier.weight(1f))
                                 Spacer(Modifier.width((14 * s).dp))
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text(filmHomeText(filmHomeDate(ov.timeSpan)), color = Color(0xFF606060),
+                                    Text(filmHomeText(if (ov.isEmptyFavorites) "" else filmHomeDate(ov.timeSpan)), color = Color(0xFF606060),
                                         fontFamily = AveriaSerifLibre, fontSize = (16 * s).sp, lineHeight = (20 * s).sp,
                                         letterSpacing = (0.6f * s).sp, maxLines = 1)
                                     Text(filmHomeText(if (ov.loading) "正在读取图集" else "Stories Behind ${ov.count} Photographs"),

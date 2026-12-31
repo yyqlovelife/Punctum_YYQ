@@ -6,24 +6,21 @@ import org.junit.Test
 import kotlin.math.roundToInt
 
 class PortraitCaptionFitTest {
-    private val exif = List(6) { PortraitRow(173.5f + 59.8f * it, -29f, 1f) }
+    private val exif = List(6) { PortraitRow(50f * it, -26f, 1f) }
 
     @Test fun onlyOrientedTwoByThreeFramesOnTheNativePortraitLayoutOptIn() {
         fun adaptive(w: Int, h: Int, enabled: Boolean = true) =
             detailCaptionLayout(enabled, w, h).isTwoByThree(w, h)
-        for ((w, h) in listOf(4000 to 6000, 5464 to 8192, 4000 to 6016, 4024 to 6048)) {
+        for ((w, h) in listOf(4000 to 6000, 5464 to 8192, 4000 to 6016, 4024 to 6048,
+            4000 to 6100, 4064 to 6000, 1960 to 3000, 2040 to 3000)) {
             assertTrue(adaptive(w, h))
             assertFalse(adaptive(h, w))
             assertFalse(adaptive(w, h, enabled = false))
         }
         for ((w, h) in listOf(0 to 0, 3000 to 4000, 1080 to 1920, 1920 to 1080,
-            2000 to 2000, 1000 to 1020, 5000 to 7000, 4000 to 6100)) {
+            2000 to 2000, 1000 to 1020, 5000 to 7000, 1959 to 3000, 2041 to 3000)) {
             assertFalse(adaptive(w, h))
         }
-        assertTrue(adaptive(1990, 3000))
-        assertTrue(adaptive(2010, 3000))
-        assertFalse(adaptive(1989, 3000))
-        assertFalse(adaptive(2011, 3000))
     }
 
     @Test fun fullWidthPreservesTheOrientedAspectAndOtherFrames() {
@@ -39,6 +36,9 @@ class PortraitCaptionFitTest {
             assertEquals(1440 to 2160, frame(upright.width, upright.height))
         }
         assertEquals(1440 to 2166, frame(4000, 6016))
+        assertEquals(1440 to 2196, frame(4000, 6100))
+        assertEquals(1440 to 2204, frame(1960, 3000))
+        assertEquals(1440 to 2118, frame(2040, 3000))
         assertEquals(1440 to 1920, frame(3000, 4000))
         assertEquals(1080 to 1920, frame(2160, 3840))
         assertEquals(1440 to 2560, frame(2160, 3840, native = false))
@@ -51,15 +51,15 @@ class PortraitCaptionFitTest {
         // 1440 × 2560. A full-width 2:3 frame occupies the top 2160 pixels.
         val fit = fitPortraitColumn(exif, 400f)
         assertEquals(1f, fit.scale)
-        assertEquals(35.5f, fit.baselines.first() - 29f, .01f)
-        assertEquals(364.5f, fit.baselines.last() + 1f, .01f)
-        fit.baselines.zipWithNext { a, b -> assertEquals(59.8f, b - a, .01f) }
+        assertEquals(61.5f, fit.baselines.first() - 26f, .01f)
+        assertEquals(338.5f, fit.baselines.last() + 1f, .01f)
+        fit.baselines.zipWithNext { a, b -> assertEquals(50f, b - a, .01f) }
     }
 
     @Test fun gestureInsetTightensGapsBeforeResizingText() {
         val fit = fitPortraitColumn(exif, 400f - 84f)
         assertEquals(1f, fit.scale)
-        assertTrue(fit.baselines[1] - fit.baselines[0] in 38f..59f)
+        assertTrue(fit.baselines[1] - fit.baselines[0] in 38f..49f)
         assertFits(exif, 316f)
     }
 
@@ -69,8 +69,10 @@ class PortraitCaptionFitTest {
         // Test dense and sparse captions at actual panel and system bar sizes.
         for ((w, h, bar) in listOf(Triple(1440, 2560, 168), Triple(1080, 1920, 72),
             Triple(540, 960, 72), Triple(720, 1280, 0), Triple(1440, 2560, 84))) {
-            val available = (h - w * 1.5f - bar) * PORTRAIT_DESIGN_WIDTH / w
-            for (rows in listOf(exif, wrapped, exif.take(1), exif.take(3))) assertFits(rows, available)
+            for (ratio in listOf(1960f / 3000, 2f / 3, 2040f / 3000)) {
+                val available = (h - w / ratio - bar) * PORTRAIT_DESIGN_WIDTH / w
+                for (rows in listOf(exif, wrapped, exif.take(1), exif.take(3))) assertFits(rows, available)
+            }
         }
         assertTrue(fitPortraitColumn(exif, 208f).scale in .8f..1f)
     }
@@ -80,6 +82,18 @@ class PortraitCaptionFitTest {
         val fit = fitPortraitColumn(exif, -10f)
         assertTrue(fit.baselines.all { it.isFinite() && it == 0f })
         assertTrue(fitPortraitColumn(listOf(PortraitRow(0f, 0f, 0f)), 100f).scale.isFinite())
+    }
+
+    @Test fun shortScreensKeepBothColumnsAtTheSameBodySize() {
+        val available = 164f
+        val right = fitPortraitColumn(exif, available)
+        val leftRows = listOf(PortraitRow(0f, -49f, 1f), PortraitRow(104f, -26f, 1f),
+            PortraitRow(154f, -26f, 1f))
+        val left = fitPortraitColumn(leftRows, available, right.scale)
+        assertTrue(right.scale < 1f)
+        assertEquals(right.scale, left.scale)
+        assertEquals(left.baselines.first() - 49f * left.scale,
+            available - left.baselines.last() - left.scale, .01f)
     }
 
     private fun assertFits(rows: List<PortraitRow>, available: Float) {
@@ -93,6 +107,7 @@ class PortraitCaptionFitTest {
             bottom = fit.baselines[i] + row.bottom * fit.scale
         }
         assertTrue(bottom < available)
+        assertTrue("Crowded at height $available", available - bottom >= available * .10f)
         assertEquals(fit.baselines.first() + rows.first().top * fit.scale, available - bottom, .01f)
     }
 }

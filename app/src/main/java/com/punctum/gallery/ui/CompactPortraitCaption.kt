@@ -25,6 +25,10 @@ import androidx.compose.ui.unit.dp
 import com.punctum.gallery.R
 
 private const val BODY = 41.5f
+// Only the full-width 2:3 screen has to fit all six fields below a 2160 px photo.
+private const val SCREEN_BODY = 36f
+private const val SCREEN_TITLE = 70f
+private const val SCREEN_STEP = 50f
 internal const val PORTRAIT_TEXT_WIDTH = 622f
 internal const val PORTRAIT_DESIGN_WIDTH = 1440f
 internal const val PORTRAIT_DESIGN_HEIGHT = 640f
@@ -90,15 +94,17 @@ internal fun compactCaptionDrawing(
     val date = page.caption.date
     val location = page.caption.place
     val fields = page.fields
+    val bodySize = if (screenHeight == null) BODY else SCREEN_BODY
+    val titleSize = if (screenHeight == null) 83.5f else SCREEN_TITLE
     fun paint(color: Int, heading: Boolean = false, tracked: Boolean = false) =
         TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = if (heading) semibold else regular
-            textSize = if (heading) 83.5f else BODY
+            textSize = if (heading) titleSize else bodySize
             this.color = color
             if (tracked) letterSpacing = 0.7f / BODY
         }
     val heading = paint(0xffede8dd.toInt(), heading = true)
-    val caption = compactBodyPaint(resources)
+    val caption = compactBodyPaint(resources).apply { textSize = bodySize }
     val label = paint(0xffbeb9ad.toInt(), tracked = true)
     val value = paint(0xffede8dd.toInt(), tracked = true)
     val lines = mutableListOf<String>()
@@ -153,7 +159,6 @@ internal fun compactCaptionDrawing(
                 (fromEnd - if (camera == null) 1 else 2) * leftStep
         }
     }
-    val leftFits = lines.map { (PORTRAIT_TEXT_WIDTH / caption.measureText(it)).coerceAtMost(1f) }
     val firstBase = center - rightHeight / 2 + 29f
     val step = (rightHeight - 30f) / (count - 1).coerceAtLeast(1)
     val inkTop = minOf(top, center - rightHeight / 2)
@@ -163,17 +168,9 @@ internal fun compactCaptionDrawing(
         getTextBounds(text, 0, text.length, bounds)
         return PortraitRow(baseline, bounds.top.toFloat(), bounds.bottom.toFloat())
     }
-    val left = screenHeight?.let { height ->
-        val measured = listOf(heading.ink(title, titleBase)) +
-            lines.mapIndexed { i, text -> caption.ink(text, leftBases[i]) }
-        fitPortraitColumn(measured, height).also {
-            heading.textSize *= it.scale
-            caption.textSize *= it.scale
-        }
-    }
     val right = screenHeight?.let { height ->
         val measured = fields.mapIndexed { i, (key, text) ->
-            val base = firstBase + i * step
+            val base = i * SCREEN_STEP
             val a = label.ink(key, base)
             val b = value.ink(text, base)
             PortraitRow(base, minOf(a.top, b.top), maxOf(a.bottom, b.bottom))
@@ -183,6 +180,23 @@ internal fun compactCaptionDrawing(
             value.textSize *= it.scale
         }
     }
+    val left = screenHeight?.let { height ->
+        val titleRow = heading.ink(title, 0f)
+        // Align the two groups when there is a place, date and camera. Avoid a
+        // large hole after the number when only one or two rows are present.
+        val fieldHeight = (count - 1) * SCREEN_STEP + SCREEN_BODY * .75f
+        val firstLine = (fieldHeight + titleRow.top - lines.lastIndex * SCREEN_STEP)
+            .coerceIn(58f, 104f)
+        val measured = listOf(titleRow) + lines.mapIndexed { i, text ->
+            caption.ink(text, firstLine + i * SCREEN_STEP)
+        }
+        // On short screens keep the title and camera in proportion to the EXIF.
+        fitPortraitColumn(measured, height, maxScale = right?.scale ?: 1f).also {
+            heading.textSize *= it.scale
+            caption.textSize *= it.scale
+        }
+    }
+    val leftFits = lines.map { (PORTRAIT_TEXT_WIDTH / caption.measureText(it)).coerceAtMost(1f) }
     val rightScale = right?.scale ?: 1f
     return { canvas, width, lastVisibleY ->
         val placement = portraitPlacement(width, inkTop, inkBottom, lastVisibleY)

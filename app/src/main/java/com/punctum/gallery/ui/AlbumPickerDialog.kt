@@ -33,9 +33,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.punctum.gallery.data.PhotoRepository
+import com.punctum.gallery.model.AlbumChoice
 import com.punctum.gallery.model.SystemAlbum
 import com.punctum.gallery.ui.theme.Bone
 import com.punctum.gallery.ui.theme.Gold
@@ -48,7 +52,7 @@ internal fun AlbumPickerDialog(
     albums: List<SystemAlbum>?,
     existingAlbumKeys: Set<String>,
     onRequestAlbums: () -> Unit,
-    onConfirm: (List<SystemAlbum>) -> Unit,
+    onConfirm: (List<AlbumChoice>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var selectedKeys by remember { mutableStateOf(setOf<String>()) }
@@ -56,7 +60,11 @@ internal fun AlbumPickerDialog(
     LaunchedEffect(albums) {
         if (albums == null) onRequestAlbums()
     }
-    val loaded = albums ?: return
+    val folders = albums ?: return
+    val context = LocalContext.current
+    val choices = remember(context, folders) { PhotoRepository.albumChoices(context, folders) }
+    val available by choices.collectAsStateWithLifecycle(initialValue = null)
+    val loaded = available ?: return
     val listState = rememberLazyListState()
 
     val selectableKeys = remember(loaded, existingAlbumKeys) {
@@ -125,7 +133,7 @@ internal fun AlbumPickerDialog(
 
 @Composable
 private fun AlbumPickerRow(
-    album: SystemAlbum,
+    album: AlbumChoice,
     checked: Boolean,
     alreadyAdded: Boolean,
     onToggle: () -> Unit,

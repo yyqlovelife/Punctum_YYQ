@@ -1,6 +1,10 @@
 # 更新说明怎么写
 
-## 当前维护状态 · 2026-12-29
+## 当前维护状态 · 2026-12-31
+
+仅 Android 升至 **0.7.6 / 102**，iOS 保持 **0.5.10 / 60**。本版增加大图收藏和系统收藏夹画廊，优化 9∶16 手机上 2∶3 竖图的显示。见 [Android 日志](android.md)、[发布核验](../docs/RELEASE_VALIDATION_2026-12-31.md)和[开发交接](../PUNCTUM_HANDOFF.md)。
+
+## 历史维护状态 · 2026-12-29
 
 仅 Android 升至 **0.7.5 / 95**，iOS 保持 **0.5.10 / 60**。本版更新大图保存的尺寸选择、JPG 输出和进度显示。见 [Android 日志](android.md)、[发布核验](../docs/RELEASE_VALIDATION_2026-12-29.md)和[开发交接](../PUNCTUM_HANDOFF.md)。
 

@@ -15,6 +15,8 @@ data class GalleryOverview(
     val ticketColorVersion: Int = 0,
     val loading: Boolean = true,
 ) {
+    val isEmptyFavorites: Boolean get() = gallery.isSystemFavorites && count == 0
+
     /** Ignore generated paper/cover assets; compare the underlying media snapshot. */
     fun hasSamePhotoContent(other: GalleryOverview): Boolean =
         count == other.count && timeSpan == other.timeSpan &&

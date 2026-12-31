@@ -1,6 +1,16 @@
 # Punctum 开发交接
 
-## 当前交接 · 2026-12-29 · Android 0.7.5 / 95
+## 当前交接 · 2026-12-31 · Android 0.7.6 / 102
+
+本轮仅发布 Android。源码标签为 [android-v0.7.6](https://github.com/yyqlovelife/Punctum_YYQ/tree/android-v0.7.6)，本地正式包为 `APK/Punctum-0.7.6-102.apk`。iOS 仍为 **0.5.10 / 60**。从 0.7.5 / 101 升版时只调整版本名与构建号。
+
+- **大图收藏**。`FavoriteButton` 按当前照片的媒体 URI 读取并监听 `MediaStore.MediaColumns.IS_FAVORITE`，需要系统确认时只请求当前照片。未收藏时爱心与其他菜单图标均为白色，无阴影。收藏后爱心为红色。`DetailToolbarWhite` 在 HDR 窗口单独处理白色图标，保持照片的 HDR 显示。
+- **系统收藏夹**。Android 11 及以上用 `punctum://album/favorites` 标识这本画廊。`PhotoRepository` 在选择器和画廊中共用筛选条件。`GalleryViewModel` 在收藏变化后刷新封面与内容，在大图中允许用户撤销取消收藏的操作，回列表时再更新当前照片。移除卡片和移动原片均按图集标识处理，收藏夹不作为文件移动目的地。
+- **9∶16 手机竖图**。`DetailCaption` 对校正方向后的 2∶3 竖图按目标宽度放宽到 ±2%。`CompactPortraitCaption` 和 `PortraitCaptionFit` 让标题与两栏信息在照片和导航栏之间居中。保留其他比例、长按编辑与 JPG 导出的原有行为。
+
+详见[更新说明](changelog/android.md)、[交互验收](design-qa.md)和[签名及验证记录](docs/RELEASE_VALIDATION_2026-12-31.md)。
+
+## 历史交接 · 2026-12-29 · Android 0.7.5 / 95
 
 仅 Android 升版。保留已确认的大图保存体验和 2∶3 竖图适配。iOS 维持 **0.5.10 / 60**。源码以 GitHub `main` 和标签 [android-v0.7.5](https://github.com/yyqlovelife/Punctum_YYQ/tree/android-v0.7.5) 为准。正式签名包留在本地 `APK/Punctum-0.7.5-95.apk`。
 

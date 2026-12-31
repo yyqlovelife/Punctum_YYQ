@@ -218,7 +218,7 @@ internal fun GalleryScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "这个文件夹里还没有照片",
+                        if (gallery.isSystemFavorites) "还没有收藏的照片" else "这个文件夹里还没有照片",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Muted,
                     )

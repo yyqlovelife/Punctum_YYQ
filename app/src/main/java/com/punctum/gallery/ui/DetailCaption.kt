@@ -11,11 +11,13 @@ internal enum class DetailCaptionLayout { ORIGINAL, SQUARE, PORTRAIT, LANDSCAPE 
 internal fun DetailCaptionLayout.alignPhotoToTop(aspect: Float): Boolean =
     aspect < 1f || this == DetailCaptionLayout.SQUARE
 
-// Some cameras round one dimension to a multiple of 8 or 16. Accept a 0.5%
-// deviation from 2:3, independently of the exact native 16:9 screen check.
+// Allow the same 2% of framing / rounding as for squares. Compare against
+// the ideal width at this height, without rounding the photo dimensions.
+private const val TWO_BY_THREE_TOLERANCE_PERCENT = 2L
+
 internal fun DetailCaptionLayout.isTwoByThree(width: Int, height: Int): Boolean =
     this == DetailCaptionLayout.PORTRAIT && width > 0 && height > 0 &&
-        abs(3L * width - 2L * height) * 100L <= height
+        abs(3L * width - 2L * height) * 100L <= 2L * height * TWO_BY_THREE_TOLERANCE_PERCENT
 
 // Keep the 3:4 height cap on other tall formats. The photo, Live overlay
 // and gestures all derive their bounds from this same fraction.
